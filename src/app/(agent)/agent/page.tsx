@@ -1,23 +1,8 @@
-import { PortalShell } from "@/components/layout/portal-shell";
 import { Card, StatCard } from "@/components/ui/card";
-
-const NAV_ITEMS = [
-  { href: "/agent", label: "پرونده‌های ارجاع‌شده" },
-  { href: "/agent#calls", label: "تماس‌های امروز" },
-  { href: "/agent#overdue", label: "پیگیری‌های عقب‌افتاده" },
-  { href: "/agent#visits", label: "بازدیدها" },
-  { href: "/agent#negotiations", label: "مذاکرات فعال" },
-  { href: "/agent#history", label: "تاریخچه فعالیت شخصی" },
-];
 
 export default function AgentPortalPage() {
   return (
-    <PortalShell
-      portalTitle="پنل مشاور املاک"
-      roleLabel="مشاور"
-      badgeVariant="neutral"
-      navItems={NAV_ITEMS}
-    >
+    <>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="پرونده‌های ارجاع‌شده" value="۰" tone="brand" />
         <StatCard label="تماس‌های امروز" value="۰" />
@@ -33,6 +18,6 @@ export default function AgentPortalPage() {
           در سرور و پایگاه داده مسدود شده است.
         </p>
       </Card>
-    </PortalShell>
+    </>
   );
 }

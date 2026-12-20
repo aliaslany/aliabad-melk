@@ -1,20 +1,8 @@
-import { PortalShell } from "@/components/layout/portal-shell";
 import { Card, StatCard } from "@/components/ui/card";
-
-const NAV_ITEMS = [
-  { href: "/customer", label: "پرونده‌های من" },
-  { href: "/submit/file", label: "ثبت فایل جدید" },
-  { href: "/submit/request", label: "ثبت درخواست جدید" },
-  { href: "/agencies", label: "انتخاب / مشاهده دفاتر" },
-];
 
 export default function CustomerPortalPage() {
   return (
-    <PortalShell
-      portalTitle="پنل مشتریان"
-      roleLabel="مشتری"
-      navItems={NAV_ITEMS}
-    >
+    <>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="پرونده‌های فعال" value="۰" tone="brand" />
         <StatCard label="در انتظار پاسخ دفتر" value="۰" tone="warning" />
@@ -30,6 +18,6 @@ export default function CustomerPortalPage() {
           <li>در انتقال پرونده (بسته به تنظیم فعال‌شده در مدیریت مرکزی)، می‌توانید با چک‌باکس انتخاب کنید کدام مدارک و بخش‌ها به دفتر جدید منتقل شوند.</li>
         </ul>
       </Card>
-    </PortalShell>
+    </>
   );
 }
