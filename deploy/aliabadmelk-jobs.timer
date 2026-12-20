@@ -1,0 +1,12 @@
+[Unit]
+Description=Aliabad Melk 1-minute SLA, reminder, and SMS outbox timer
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+RandomizedDelaySec=5s
+AccuracySec=1s
+Unit=aliabadmelk-jobs.service
+
+[Install]
+WantedBy=timers.target

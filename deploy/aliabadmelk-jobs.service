@@ -1,0 +1,14 @@
+[Unit]
+Description=Aliabad Melk scheduled jobs runner (SLA, reminders, SMS dispatch)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=aliabadmelk
+WorkingDirectory=/opt/aliabadmelk/app
+EnvironmentFile=/etc/aliabadmelk/aliabadmelk.env
+ExecStart=/usr/bin/env pnpm exec tsx scripts/job-runner.ts
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/aliabadmelk/var

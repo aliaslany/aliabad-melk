@@ -1,0 +1,43 @@
+@import "tailwindcss";
+@import "vazirmatn/Vazirmatn-Variable-font-face.css";
+
+@theme inline {
+  --color-canvas: #f5f7f6;
+  --color-surface: #ffffff;
+  --color-surface-muted: #eef2f0;
+  --color-border: #dbe3df;
+  --color-ink: #12201d;
+  --color-ink-muted: #536661;
+  --color-brand: #0e5a4b;
+  --color-brand-hover: #0a4539;
+  --color-brand-soft: #e6f2ef;
+  --color-brand-ink: #083d33;
+  --color-warning: #b45309;
+  --color-warning-soft: #fef3c7;
+  --color-danger: #b91c1c;
+  --color-danger-soft: #fee2e2;
+  --font-sans: "Vazirmatn", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html {
+  direction: rtl;
+  font-family: "Vazirmatn", system-ui, -apple-system, sans-serif;
+  background-color: #f5f7f6;
+  color: #12201d;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  background-color: #f5f7f6;
+  color: #12201d;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,14 @@
+# Caddy reverse proxy template for Aliabad Melk
+# Replace __DOMAIN__ and __PORT__ after confirming a free loopback port on your VPS.
+
+__DOMAIN__ {
+	reverse_proxy 127.0.0.1:__PORT__
+	encode gzip
+	request_body {
+		max_size 20MB
+	}
+}
+
+www.__DOMAIN__ {
+	redir https://__DOMAIN__{uri} permanent
+}
