@@ -10,6 +10,7 @@ export const dynamic = "force-dynamic";
 const ADMIN_NAV = [
   { href: "/admin", label: "داشبورد کلان" },
   { href: "/admin/agencies", label: "تأیید و مدیریت دفاتر" },
+  { href: "/admin/reports", label: "گزارش‌های کلان" },
   { href: "/admin/sms", label: "قالب‌های پیامک و اعتبار" },
   { href: "/admin/catalogs", label: "مناطق و دسته‌بندی‌ها" },
   { href: "/admin/settings", label: "تنظیمات و کلیدهای سامانه" },

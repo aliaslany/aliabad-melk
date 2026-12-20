@@ -1,48 +1,46 @@
 import { PublicHeader } from "@/components/layout/public-header";
 import { PublicFooter } from "@/components/layout/public-footer";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { IntakeWizard } from "@/components/forms/intake-wizard";
+import { getDb } from "@/db";
+import { listPublishedAgencies } from "@/modules/agencies/service";
+import { getCurrentSession } from "@/modules/auth/session";
+import { getCatalogSnapshot } from "@/modules/catalog/service";
 
-const STEPS = [
-  "انتخاب نوع معامله",
-  "انتخاب نوع ملک",
-  "انتخاب موقعیت جغرافیایی",
-  "ثبت مشخصات اصلی ملک",
-  "متراژ و ویژگی‌ها",
-  "قیمت یا بودجه",
-  "وضعیت سند و مدارک",
-  "تصاویر و توضیحات",
-  "اطلاعات مالک یا متقاضی",
-  "تأیید رضایت و حریم خصوصی",
-  "انتخاب دفتر املاک (پیش‌فرض: علی‌آباد ملک)",
-  "انتخاب مدت رسیدگی (۳ روز تا ۶ ماه شمسی)",
-];
+export const dynamic = "force-dynamic";
 
-export default function SubmitFilePage() {
+export default async function SubmitFilePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ agency?: string }>;
+}) {
+  const { agency } = await searchParams;
+  const db = getDb();
+  const [auth, catalog, agencies] = await Promise.all([
+    getCurrentSession(),
+    getCatalogSnapshot(db),
+    listPublishedAgencies(db),
+  ]);
+
   return (
     <div className="flex min-h-screen flex-col">
       <PublicHeader />
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6">
-        <Badge variant="warning">فاز ۴ — اسکلت فرم هوشمند ۱۲ مرحله‌ای</Badge>
-        <h1 className="mt-3 text-2xl font-bold text-ink">ثبت فایل ملکی</h1>
+        <h1 className="text-2xl font-bold text-ink">ثبت فایل ملکی</h1>
         <p className="mt-2 text-sm text-ink-muted">
-          فیلدهای این فرم بر اساس نوع معامله و نوع ملک (آپارتمان، زمین، ویلا، باغ، تجاری و صنعتی) به‌صورت پویا تغییر می‌کنند.
+          فیلدهای فرم بر اساس نوع معامله و نوع ملک به‌صورت هوشمند تغییر می‌کنند و اطلاعات محرمانه شما
+          صرفاً برای دفتر انتخاب‌شده ارسال می‌شود.
         </p>
-
         <Card className="mt-6">
-          <ol className="grid gap-3 sm:grid-cols-2">
-            {STEPS.map((step, i) => (
-              <li
-                key={step}
-                className="flex items-center gap-3 rounded-xl border border-border bg-canvas px-4 py-3 text-sm"
-              >
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-soft text-xs font-bold text-brand-ink tabular-nums">
-                  {i + 1}
-                </span>
-                <span>{step}</span>
-              </li>
-            ))}
-          </ol>
+          <IntakeWizard
+            kind="PROPERTY_FILE"
+            locations={catalog.locations.filter((l) => l.isActive)}
+            dealTypes={catalog.dealTypes.filter((d) => d.isActive)}
+            propertyTypes={catalog.propertyTypes.filter((p) => p.isActive)}
+            agencies={agencies}
+            preselectedSlug={agency}
+            isAuthenticated={Boolean(auth)}
+          />
         </Card>
       </main>
       <PublicFooter />

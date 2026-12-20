@@ -1,21 +1,46 @@
 import { PublicHeader } from "@/components/layout/public-header";
 import { PublicFooter } from "@/components/layout/public-footer";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { IntakeWizard } from "@/components/forms/intake-wizard";
+import { getDb } from "@/db";
+import { listPublishedAgencies } from "@/modules/agencies/service";
+import { getCurrentSession } from "@/modules/auth/session";
+import { getCatalogSnapshot } from "@/modules/catalog/service";
 
-export default function SubmitRequestPage() {
+export const dynamic = "force-dynamic";
+
+export default async function SubmitRequestPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ agency?: string }>;
+}) {
+  const { agency } = await searchParams;
+  const db = getDb();
+  const [auth, catalog, agencies] = await Promise.all([
+    getCurrentSession(),
+    getCatalogSnapshot(db),
+    listPublishedAgencies(db),
+  ]);
+
   return (
     <div className="flex min-h-screen flex-col">
       <PublicHeader />
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6">
-        <Badge variant="warning">فاز ۴ — ثبت درخواست خرید / رهن / اجاره / مشارکت / تهاتر</Badge>
-        <h1 className="mt-3 text-2xl font-bold text-ink">ثبت درخواست ملکی</h1>
+        <h1 className="text-2xl font-bold text-ink">ثبت درخواست ملکی</h1>
+        <p className="mt-2 text-sm text-ink-muted">
+          پس از ثبت نهایی، دفتر انتخاب‌شده ۲۴ ساعت تقویمی فرصت پاسخ رسمی دارد و مدت رسیدگی انتخابی شما
+          (بر مبنای ماه‌های شمسی در تهران) از لحظه تأیید دفتر آغاز می‌گردد.
+        </p>
         <Card className="mt-6">
-          <p className="text-sm leading-7 text-ink-muted">
-            پس از احراز هویت با شماره موبایل (OTP)، درخواست شما صرفاً برای دفتر انتخاب‌شده ارسال می‌شود.
-            دفتر ۲۴ ساعت تقویمی فرصت دارد درخواست را به‌صورت رسمی تأیید یا رد کند و مدت رسیدگی انتخابی شما
-            (بر مبنای ماه‌های شمسی در منطقه زمانی تهران) پس از تأیید رسمی آغاز می‌گردد.
-          </p>
+          <IntakeWizard
+            kind="CLIENT_REQUEST"
+            locations={catalog.locations.filter((l) => l.isActive)}
+            dealTypes={catalog.dealTypes.filter((d) => d.isActive)}
+            propertyTypes={catalog.propertyTypes.filter((p) => p.isActive)}
+            agencies={agencies}
+            preselectedSlug={agency}
+            isAuthenticated={Boolean(auth)}
+          />
         </Card>
       </main>
       <PublicFooter />

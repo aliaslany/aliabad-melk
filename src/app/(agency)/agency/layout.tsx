@@ -9,17 +9,14 @@ export const dynamic = "force-dynamic";
 
 const NAV_ITEMS = [
   { href: "/agency", label: "داشبورد مدیریتی" },
-  { href: "/agency#listings", label: "بانک فایل‌ها" },
-  { href: "/agency#customers", label: "بانک مشتریان" },
-  { href: "/agency#inbox", label: "درخواست‌های ورودی" },
-  { href: "/agency#matching", label: "تطبیق فایل و مشتری" },
-  { href: "/agency#agents", label: "مدیریت مشاوران" },
-  { href: "/agency#assignments", label: "ارجاع پرونده‌ها" },
-  { href: "/agency#activities", label: "پیگیری و بازدیدها" },
-  { href: "/agency#deals", label: "معاملات و کمیسیون" },
-  { href: "/agency#sms", label: "پنل پیامکی" },
-  { href: "/agency#reports", label: "گزارش عملکرد" },
-  { href: "/agency#settings", label: "تنظیمات و لینک اختصاصی" },
+  { href: "/agency/listings", label: "بانک فایل‌ها" },
+  { href: "/agency/customers", label: "بانک مشتریان" },
+  { href: "/agency/inbox", label: "درخواست‌های ورودی" },
+  { href: "/agency/matching", label: "تطبیق فایل و مشتری" },
+  { href: "/agency/agents", label: "مدیریت مشاوران" },
+  { href: "/agency/sms", label: "پنل پیامکی" },
+  { href: "/agency/deals", label: "معاملات و امور مالی" },
+  { href: "/agency/settings", label: "تنظیمات و لینک اختصاصی" },
 ];
 
 export default async function AgencyLayout({ children }: { children: ReactNode }) {
