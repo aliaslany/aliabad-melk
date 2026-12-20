@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { href: "/agency/inbox", label: "درخواست‌های ورودی" },
   { href: "/agency/matching", label: "تطبیق فایل و مشتری" },
   { href: "/agency/agents", label: "مدیریت مشاوران" },
+  { href: "/agency/activities", label: "پیگیری و بازدیدها" },
   { href: "/agency/sms", label: "پنل پیامکی" },
   { href: "/agency/deals", label: "معاملات و امور مالی" },
   { href: "/agency/settings", label: "تنظیمات و لینک اختصاصی" },

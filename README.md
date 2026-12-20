@@ -1,6 +1,6 @@
 # علی‌آباد ملک (ALIABAD MELK)
 
-**شعار: از فایل تا معامله**
+**شعار: از فایل تا معامله** · دامنه فعال: [melk.startstar.ir](https://melk.startstar.ir)
 
 سامانه مستقل مدیریت دفاتر املاک (Multi-Tenant Real Estate CRM) و ارتباط مستقیم مشتریان با دفاتر انتخابی در شهرستان علی‌آباد کتول، روستاها و مناطق ییلاقی اطراف.
 
@@ -51,4 +51,4 @@ pnpm build       # ساخت نسخه پروداکشن Next.js
 
 - [تصمیمات معماری (ADRs)](docs/decisions.md)
 - [الگوهای پیامکی ملی‌پیامک](docs/melipayamak-patterns.md)
-- [الگوهای استقرار روی VPS (`deploy/`)](deploy/)
+- [الگوهای استقرار روی VPS (`deploy/` — تنظیم‌شده برای `melk.startstar.ir`)](deploy/)

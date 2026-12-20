@@ -1,9 +1,9 @@
 import { getDb } from "@/db";
 import { getCurrentSession } from "@/modules/auth/session";
 import { requireAgencyManager, toDbContext } from "@/modules/auth/rbac";
+import { getCatalogSnapshot } from "@/modules/catalog/service";
 import { listAgencyCustomers } from "@/modules/customers/service";
-import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
+import { AgencyCustomersClient } from "@/components/agency/agency-customers-client";
 
 export const dynamic = "force-dynamic";
 
@@ -11,10 +11,13 @@ export default async function AgencyCustomersPage() {
   const auth = await getCurrentSession();
   if (!auth) return null;
   const { membership } = requireAgencyManager(auth);
-  const customers = await listAgencyCustomers(
-    getDb(),
-    toDbContext(auth, { agencyId: membership.agencyId })
-  );
+  const ctx = toDbContext(auth, { agencyId: membership.agencyId });
+  const db = getDb();
+
+  const [customers, catalog] = await Promise.all([
+    listAgencyCustomers(db, ctx),
+    getCatalogSnapshot(db),
+  ]);
 
   return (
     <div className="space-y-4">
@@ -24,27 +27,12 @@ export default async function AgencyCustomersPage() {
           شماره تماس و مشخصات مشتریان هر دفتر کاملاً محرمانه است و برای سایر دفاتر قابل مشاهده نیست.
         </p>
       </div>
-      <div className="space-y-3">
-        {customers.map((c) => (
-          <Card key={c.id} className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="font-bold text-ink">{c.fullName}</p>
-              <p className="mt-0.5 font-mono text-xs text-ink-muted" dir="ltr">
-                {c.phone}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant="neutral">{c.source}</Badge>
-              {c.smsOptOut ? <Badge variant="warning">لغو پیامک تبلیغاتی</Badge> : null}
-            </div>
-          </Card>
-        ))}
-        {customers.length === 0 ? (
-          <Card>
-            <p className="text-sm text-ink-muted">هنوز مشتری در بانک دفتر ثبت نشده است.</p>
-          </Card>
-        ) : null}
-      </div>
+      <AgencyCustomersClient
+        initialCustomers={customers}
+        locations={catalog.locations.filter((l) => l.isActive)}
+        dealTypes={catalog.dealTypes.filter((d) => d.isActive)}
+        propertyTypes={catalog.propertyTypes.filter((p) => p.isActive)}
+      />
     </div>
   );
 }

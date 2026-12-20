@@ -1,6 +1,10 @@
+import { eq } from "drizzle-orm";
+import { getDb } from "@/db";
+import { agencySettings } from "@/db/schema";
+import { getEnv } from "@/lib/env";
 import { getCurrentSession } from "@/modules/auth/session";
 import { requireAgencyManager } from "@/modules/auth/rbac";
-import { Card } from "@/components/ui/card";
+import { AgencySettingsClient } from "@/components/agency/agency-settings-client";
 
 export const dynamic = "force-dynamic";
 
@@ -8,20 +12,21 @@ export default async function AgencySettingsPage() {
   const auth = await getCurrentSession();
   if (!auth) return null;
   const { membership } = requireAgencyManager(auth);
+  const [settings] = await getDb()
+    .select()
+    .from(agencySettings)
+    .where(eq(agencySettings.agencyId, membership.agencyId))
+    .limit(1);
 
   return (
     <div className="space-y-4">
       <h2 className="text-xl font-bold text-ink">تنظیمات و لینک اختصاصی دفتر</h2>
-      <Card>
-        <p className="text-sm font-medium text-ink">لینک اختصاصی جذب مشتری</p>
-        <p className="mt-2 rounded-xl bg-canvas px-4 py-3 font-mono text-sm text-brand" dir="ltr">
-          /agency/{membership.agencySlug}
-        </p>
-        <p className="mt-2 text-xs text-ink-muted">
-          مشتریانی که از این لینک وارد می‌شوند، «{membership.agencyNameFa}» را به‌صورت پیش‌فرض در
-          انتهای فرم ثبت فایل یا درخواست مشاهده می‌کنند.
-        </p>
-      </Card>
+      <AgencySettingsClient
+        agencySlug={membership.agencySlug}
+        agencyNameFa={membership.agencyNameFa}
+        siteUrl={getEnv().SITE_URL}
+        initialSettings={settings ?? null}
+      />
     </div>
   );
 }

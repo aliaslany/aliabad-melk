@@ -6,7 +6,7 @@ describe("Environment validation safety guards", () => {
     expect(() =>
       parseEnv({
         NODE_ENV: "production",
-        SITE_URL: "https://aliabadmelk.ir",
+        SITE_URL: "https://melk.startstar.ir",
         ALLOW_DEV_OTP_PEEK: "true",
       })
     ).toThrow(/ALLOW_DEV_OTP_PEEK/);
@@ -15,7 +15,7 @@ describe("Environment validation safety guards", () => {
   it("allows safe production config with ALLOW_DEV_OTP_PEEK=false", () => {
     const env = parseEnv({
       NODE_ENV: "production",
-      SITE_URL: "https://aliabadmelk.ir",
+      SITE_URL: "https://melk.startstar.ir",
       ALLOW_DEV_OTP_PEEK: "false",
       SMS_PROVIDER: "melipayamak",
     });

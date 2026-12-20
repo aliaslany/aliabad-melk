@@ -1,10 +1,11 @@
+import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
+import { systemSettings } from "@/db/schema";
+import { listAgencyMembers } from "@/modules/assignments/service";
 import { getCurrentSession } from "@/modules/auth/session";
 import { requireAgencyManager, toDbContext } from "@/modules/auth/rbac";
 import { listAgencyCases } from "@/modules/cases/service";
-import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
-import { formatJalaliDateTime } from "@/lib/timers";
+import { AgencyInboxClient } from "@/components/agency/agency-inbox-client";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +13,22 @@ export default async function AgencyInboxPage() {
   const auth = await getCurrentSession();
   if (!auth) return null;
   const { membership } = requireAgencyManager(auth);
-  const cases = await listAgencyCases(
-    getDb(),
-    toDbContext(auth, { agencyId: membership.agencyId })
-  );
+  const db = getDb();
+
+  const [cases, members, [rejSetting]] = await Promise.all([
+    listAgencyCases(db, toDbContext(auth, { agencyId: membership.agencyId })),
+    listAgencyMembers(db, membership.agencyId),
+    db
+      .select({ valueJson: systemSettings.valueJson })
+      .from(systemSettings)
+      .where(eq(systemSettings.key, "rejection_reason_mode"))
+      .limit(1),
+  ]);
+
+  const rejectionReasonMode =
+    rejSetting?.valueJson === "required" || rejSetting?.valueJson === "disabled"
+      ? rejSetting.valueJson
+      : "optional";
 
   return (
     <div className="space-y-4">
@@ -25,30 +38,11 @@ export default async function AgencyInboxPage() {
           صرف مشاهده درخواست پاسخ رسمی محسوب نمی‌شود؛ فقط تأیید یا رد رسمی مهلت ۲۴ ساعته را متوقف می‌کند.
         </p>
       </div>
-      <div className="space-y-3">
-        {cases.map((c) => (
-          <Card key={c.id} className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="font-bold text-ink">{c.title}</p>
-                <p className="font-mono text-xs text-ink-muted">{c.trackingCode}</p>
-              </div>
-              <Badge variant={c.status === "PENDING_OFFICE_RESPONSE" ? "warning" : "brand"}>
-                {c.status}
-              </Badge>
-            </div>
-            <p className="text-xs text-ink-muted">
-              مهلت پاسخ ۲۴ ساعته:{" "}
-              {formatJalaliDateTime(new Date(c.responseDeadlineAt), { includeTime: true })}
-            </p>
-          </Card>
-        ))}
-        {cases.length === 0 ? (
-          <Card>
-            <p className="text-sm text-ink-muted">در حال حاضر درخواست ورودی جدیدی وجود ندارد.</p>
-          </Card>
-        ) : null}
-      </div>
+      <AgencyInboxClient
+        initialCases={cases}
+        members={members}
+        rejectionReasonMode={rejectionReasonMode}
+      />
     </div>
   );
 }

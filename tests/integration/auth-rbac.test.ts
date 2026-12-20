@@ -184,15 +184,15 @@ describe("Phase 1 — Mobile OTP Auth, Sessions, Rate Limiting & RBAC", () => {
   });
 
   it("rejects cross-origin mutating requests via CSRF Origin check", () => {
-    const evilReq = new NextRequest("https://aliabadmelk.ir/api/v1/admin/settings", {
+    const evilReq = new NextRequest("https://melk.startstar.ir/api/v1/admin/settings", {
       method: "PATCH",
       headers: { origin: "https://evil.example" },
     });
     expect(() => assertSameOrigin(evilReq)).toThrow(/غیرمجاز/);
 
-    const okReq = new NextRequest("https://aliabadmelk.ir/api/v1/admin/settings", {
+    const okReq = new NextRequest("https://melk.startstar.ir/api/v1/admin/settings", {
       method: "PATCH",
-      headers: { origin: "https://aliabadmelk.ir" },
+      headers: { origin: "https://melk.startstar.ir" },
     });
     expect(() => assertSameOrigin(okReq)).not.toThrow();
   });
