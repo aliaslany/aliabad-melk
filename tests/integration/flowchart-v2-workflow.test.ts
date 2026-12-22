@@ -173,10 +173,18 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
     const draft = await saveDraftSubmission(appDb, {
       customerUserId: cust1UserId,
       input: {
-        kind: "PROPERTY_FILE",
+        kind: "CLIENT_REQUEST",
         dealTypeId: saleDealId,
+        roles: [
+          { dealTypeId: saleDealId, kind: "PROPERTY_FILE" },
+          { dealTypeId: buyDealId, kind: "CLIENT_REQUEST" },
+        ],
         propertyTypeId: propTypeId,
         selectedAgencyId: agencyId,
+        desiredLocationIds: [locationId],
+        exactAddress: "خیابان امام، پلاک ۱۲",
+        ownerContact: "09110001234",
+        payload: { hasBuilding: true },
         title: "پیش‌نویس تست",
       },
       now: t0,
@@ -199,13 +207,22 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
       draftCaseId: draft.case.id,
     });
     expect(loadedDraft?.title).toBe("پیش‌نویس تست");
+    expect(loadedDraft?.roles).toEqual([
+      { dealTypeId: saleDealId, kind: "PROPERTY_FILE" },
+      { dealTypeId: buyDealId, kind: "CLIENT_REQUEST" },
+    ]);
+    expect(loadedDraft?.desiredLocationIds).toEqual([locationId]);
+    expect(loadedDraft?.exactAddress).toBe("خیابان امام، پلاک ۱۲");
+    expect(loadedDraft?.ownerContact).toBe("09110001234");
+    expect(loadedDraft?.payload).toEqual({ hasBuilding: true });
+    expect("_draftMeta" in (loadedDraft?.payload ?? {})).toBe(false);
     const foreignDraft = await getDraftSubmission(appDb, {
       customerUserId: cust2UserId,
       draftCaseId: draft.case.id,
     });
     expect(foreignDraft).toBeNull();
 
-    // Finalize draft -> starts Timer A
+    // Finalize draft -> starts Timer A and strips internal _draftMeta
     const tSubmit = new Date("2026-12-02T08:00:00Z");
     const submitted = await submitPublicRequest(appDb, {
       customerUserId: cust1UserId,
@@ -222,12 +239,14 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
         selectedDuration: null,
         consentAccepted: true,
         requireMapPin: true,
+        payload: { hasBuilding: true, _draftMeta: { leaked: true } },
       },
       smsProvider: sms,
       now: tSubmit,
     });
     expect(submitted.case.status).toBe("PENDING_OFFICE_RESPONSE");
     expect(submitted.case.responseDeadlineAt).toBeInstanceOf(Date);
+    expect("_draftMeta" in ((submitted.request.payloadJson ?? {}) as Record<string, unknown>)).toBe(false);
 
     // REQUEST_REVISION requires explanation
     await expect(

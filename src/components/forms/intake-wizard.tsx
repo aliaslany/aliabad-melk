@@ -38,8 +38,10 @@ type InitialDraft = {
   agencyId: string;
   kind: "PROPERTY_FILE" | "CLIENT_REQUEST";
   dealTypeId: string;
+  roles?: Array<{ dealTypeId: string; kind?: "PROPERTY_FILE" | "CLIENT_REQUEST" }>;
   propertyTypeId: string;
   locationId: string | null;
+  desiredLocationIds?: string[];
   pendingLocationRequestId: string | null;
   manualLocationName: string | null;
   latitude: number | null;
@@ -52,6 +54,8 @@ type InitialDraft = {
   depositToman: number | null;
   monthlyRentToman: number | null;
   deedStatus: string;
+  exactAddress?: string;
+  ownerContact?: string;
   payload: Record<string, unknown>;
 } | null;
 
@@ -100,6 +104,9 @@ export function IntakeWizard({
 
   // Step 2: Multi-role selection
   const initialRoleIds = useMemo(() => {
+    if (initialDraft?.roles && initialDraft.roles.length > 0) {
+      return initialDraft.roles.map((r) => r.dealTypeId);
+    }
     if (initialDraft?.dealTypeId) return [initialDraft.dealTypeId];
     const matched = dealTypes.filter((d) =>
       kind === "PROPERTY_FILE"
@@ -107,7 +114,7 @@ export function IntakeWizard({
         : d.direction === "REQUEST" || d.direction === "BOTH"
     );
     return matched[0] ? [matched[0].id] : dealTypes[0] ? [dealTypes[0].id] : [];
-  }, [dealTypes, initialDraft?.dealTypeId, kind]);
+  }, [dealTypes, initialDraft?.dealTypeId, initialDraft?.roles, kind]);
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>(initialRoleIds);
 
   // Step 3: Property Type
@@ -129,13 +136,17 @@ export function IntakeWizard({
       ...(initialDraft.depositToman != null ? { depositToman: initialDraft.depositToman } : {}),
       ...(initialDraft.monthlyRentToman != null ? { monthlyRentToman: initialDraft.monthlyRentToman } : {}),
       ...(initialDraft.deedStatus ? { deedStatus: initialDraft.deedStatus } : {}),
+      ...(initialDraft.exactAddress ? { exactAddress: initialDraft.exactAddress } : {}),
+      ...(initialDraft.ownerContact ? { ownerContact: initialDraft.ownerContact } : {}),
     };
   });
 
   // Step 5: Locations + Map Pin + Manual Location Request
   const [locQuery, setLocQuery] = useState("");
   const [locationId, setLocationId] = useState(initialDraft?.locationId ?? locations[0]?.id ?? "");
-  const [desiredLocationIds, setDesiredLocationIds] = useState<string[]>([]);
+  const [desiredLocationIds, setDesiredLocationIds] = useState<string[]>(
+    initialDraft?.desiredLocationIds ?? []
+  );
   const [showManualLoc, setShowManualLoc] = useState(
     Boolean(initialDraft?.manualLocationName || initialDraft?.pendingLocationRequestId)
   );
@@ -258,6 +269,7 @@ export function IntakeWizard({
         body: JSON.stringify({
           kind,
           dealTypeId: primaryRole.id,
+          roles: payload.roles,
           propertyTypeId: selectedProp.id,
           selectedAgencyId,
           locationId: payload.locationId,
@@ -334,7 +346,7 @@ export function IntakeWizard({
         };
       }),
       propertyTypeId: selectedProp!.id,
-      locationId: showManualLoc ? null : locationId || null,
+      locationId: showManualLoc ? null : isPurePropertyFile ? locationId || null : desiredLocationIds[0] ?? null,
       desiredLocationIds: !isPurePropertyFile ? desiredLocationIds : [],
       pendingLocationRequestId,
       manualLocationName: showManualLoc && manualLocName.trim() ? manualLocName.trim() : null,
@@ -416,7 +428,7 @@ export function IntakeWizard({
       if (!showManualLoc && isPurePropertyFile && !locationId) {
         return "موقعیت ملک را انتخاب کنید.";
       }
-      if (!showManualLoc && !isPurePropertyFile && desiredLocationIds.length === 0 && !locationId) {
+      if (!showManualLoc && !isPurePropertyFile && desiredLocationIds.length === 0) {
         return "حداقل یک محدوده مورد تقاضا انتخاب کنید.";
       }
       if (latitude == null || longitude == null) {
