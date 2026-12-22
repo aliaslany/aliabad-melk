@@ -16,9 +16,11 @@ import {
 } from "@/db/schema";
 import { assignOrReassignCase } from "@/modules/assignments/service";
 import {
+  agencyArchiveCase,
   customerArchiveCase,
   customerResubmitRevisedCase,
   customerSetHandlingDuration,
+  getAgencyCaseDetail,
   respondToCaseByAgency,
 } from "@/modules/cases/service";
 import { createCaseEditVersion, reviewCaseEditVersion } from "@/modules/cases/versions";
@@ -27,7 +29,11 @@ import {
   reviewLocationRequest,
 } from "@/modules/catalog/location-requests";
 import { runScheduledJobs } from "@/modules/jobs/runner";
-import { saveDraftSubmission, submitPublicRequest } from "@/modules/requests/service";
+import {
+  getDraftSubmission,
+  saveDraftSubmission,
+  submitPublicRequest,
+} from "@/modules/requests/service";
 import { updateSystemSetting } from "@/modules/settings/service";
 import { MockSmsProvider } from "@/modules/sms/provider";
 
@@ -187,6 +193,17 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
       tx.select().from(agencyRequestCases).where(eq(agencyRequestCases.id, draft.case.id))
     );
     expect(draftCheck?.status).toBe("DRAFT");
+
+    const loadedDraft = await getDraftSubmission(appDb, {
+      customerUserId: cust1UserId,
+      draftCaseId: draft.case.id,
+    });
+    expect(loadedDraft?.title).toBe("پیش‌نویس تست");
+    const foreignDraft = await getDraftSubmission(appDb, {
+      customerUserId: cust2UserId,
+      draftCaseId: draft.case.id,
+    });
+    expect(foreignDraft).toBeNull();
 
     // Finalize draft -> starts Timer A
     const tSubmit = new Date("2026-12-02T08:00:00Z");
@@ -390,5 +407,43 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
     });
     expect(reviewed.location?.nameFa).toBe(`محله آزمایشی ${suffix}`);
     expect(reviewed.request.status).toBe("APPROVED");
+  });
+
+  it("supports agency detail inspection and agency soft-archive preserving history", async () => {
+    const submitted = await submitPublicRequest(appDb, {
+      customerUserId: cust1UserId,
+      input: {
+        kind: "PROPERTY_FILE",
+        dealTypeId: saleDealId,
+        propertyTypeId: propTypeId,
+        selectedAgencyId: agencyId,
+        locationId,
+        latitude: 36.9089,
+        longitude: 54.8689,
+        title: "پرونده بررسی کامل دفتر",
+        consentAccepted: true,
+        requireMapPin: true,
+      },
+      smsProvider: new MockSmsProvider(),
+    });
+
+    const detail = await getAgencyCaseDetail(appDb, {
+      ctx: { userId: mgrUserId, agencyId, agencyRole: "AGENCY_MANAGER" },
+      agencyId,
+      actorUserId: mgrUserId,
+      caseId: submitted.case.id,
+    });
+    expect(detail?.case.latitude).toBeCloseTo(36.9089, 4);
+    expect(detail?.reviewActions.some((a) => a.actionType === "SUBMIT")).toBe(true);
+
+    const archived = await agencyArchiveCase(appDb, {
+      ctx: { userId: mgrUserId, agencyId, agencyRole: "AGENCY_MANAGER" },
+      agencyId,
+      actorUserId: mgrUserId,
+      caseId: submitted.case.id,
+      reason: "بایگانی پایان گردش",
+    });
+    expect(archived.status).toBe("ARCHIVED");
+    expect(archived.operationalAccessRevokedAt).toBeInstanceOf(Date);
   });
 });
