@@ -50,9 +50,16 @@ export function AdminSettingsPanel({ initialSettings }: { initialSettings: Setti
   const selectiveTransfer = getValue<boolean>("transfer_selective_fields_enabled", true);
   const rejectionMode = getValue<"optional" | "required" | "disabled">(
     "rejection_reason_mode",
-    "optional"
+    "required"
   );
   const slaHours = getValue<number>("default_response_sla_hours", 24);
+  const preSlaWarnHours = getValue<number>("pre_sla_warning_hours_default", 4);
+  const preExpiryHours = getValue<number>("pre_handling_expiry_reminder_hours", 24);
+  const smsMaxAttempts = getValue<number>("sms_retry_max_attempts", 3);
+  const durationAnchor = getValue<"OFFICE_ACCEPTED_AT" | "DURATION_SELECTED_AT">(
+    "handling_duration_anchor",
+    "OFFICE_ACCEPTED_AT"
+  );
   const referralEnabled = getValue<boolean>("referral_commission_enabled", false);
   const referralRate = getValue<{ status: string; rateBps: number | null }>(
     "referral_commission_rate_bps",
@@ -142,6 +149,111 @@ export function AdminSettingsPanel({ initialSettings }: { initialSettings: Setti
           >
             ذخیره
           </button>
+        </div>
+      </Card>
+
+      <Card className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-base font-bold text-ink">مبنای شروع شمارش مدت رسیدگی</h2>
+          <p className="mt-1 text-xs text-ink-muted">
+            تعیین می‌کند پس از انتخاب مدت توسط مشتری، تایمر از زمان تأیید دفتر محاسبه شود یا از زمان انتخاب مدت.
+          </p>
+        </div>
+        <select
+          value={durationAnchor}
+          disabled={savingKey === "handling_duration_anchor"}
+          onChange={(e) => saveSetting("handling_duration_anchor", e.target.value)}
+          className="rounded-xl border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-brand"
+        >
+          <option value="OFFICE_ACCEPTED_AT">زمان تأیید دفتر (مطابق سند)</option>
+          <option value="DURATION_SELECTED_AT">زمان انتخاب مدت توسط مشتری</option>
+        </select>
+      </Card>
+
+      <Card className="grid gap-4 sm:grid-cols-3">
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold text-ink">هشدار پیش از پایان SLA دفتر (ساعت)</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={24}
+              value={preSlaWarnHours}
+              onChange={(e) =>
+                setSettings((prev) =>
+                  prev.map((r) =>
+                    r.key === "pre_sla_warning_hours_default"
+                      ? { ...r, valueJson: Number(e.target.value) }
+                      : r
+                  )
+                )
+              }
+              className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center text-xs tabular-nums"
+            />
+            <button
+              type="button"
+              onClick={() => saveSetting("pre_sla_warning_hours_default", preSlaWarnHours)}
+              className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              ذخیره
+            </button>
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold text-ink">یادآوری پایان مدت رسیدگی (ساعت قبل)</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={72}
+              value={preExpiryHours}
+              onChange={(e) =>
+                setSettings((prev) =>
+                  prev.map((r) =>
+                    r.key === "pre_handling_expiry_reminder_hours"
+                      ? { ...r, valueJson: Number(e.target.value) }
+                      : r
+                  )
+                )
+              }
+              className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center text-xs tabular-nums"
+            />
+            <button
+              type="button"
+              onClick={() => saveSetting("pre_handling_expiry_reminder_hours", preExpiryHours)}
+              className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              ذخیره
+            </button>
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold text-ink">حداکثر تلاش مجدد پیامک ناموفق</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={smsMaxAttempts}
+              onChange={(e) =>
+                setSettings((prev) =>
+                  prev.map((r) =>
+                    r.key === "sms_retry_max_attempts"
+                      ? { ...r, valueJson: Number(e.target.value) }
+                      : r
+                  )
+                )
+              }
+              className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center text-xs tabular-nums"
+            />
+            <button
+              type="button"
+              onClick={() => saveSetting("sms_retry_max_attempts", smsMaxAttempts)}
+              className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              ذخیره
+            </button>
+          </div>
         </div>
       </Card>
 

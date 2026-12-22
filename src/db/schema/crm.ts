@@ -179,6 +179,7 @@ export const interactions = pgTable(
     summary: text("summary").notNull(),
     outcome: text("outcome"),
     isVisibleToCustomer: boolean("is_visible_to_customer").notNull().default(false),
+    requiresNextAction: boolean("requires_next_action").notNull().default(false),
     nextFollowUpAt: timestamp("next_follow_up_at", { withTimezone: true }),
     createdByUserId: uuid("created_by_user_id")
       .notNull()

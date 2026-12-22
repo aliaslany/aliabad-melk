@@ -40,6 +40,9 @@ export default async function SubmitRequestPage({
             agencies={agencies}
             preselectedSlug={agency}
             isAuthenticated={Boolean(auth)}
+            initialProfileCompleted={auth?.profileCompleted ?? false}
+            initialFirstName={auth?.firstName}
+            initialLastName={auth?.lastName}
           />
         </Card>
       </main>

@@ -26,9 +26,9 @@ export default async function AgencyInboxPage() {
   ]);
 
   const rejectionReasonMode =
-    rejSetting?.valueJson === "required" || rejSetting?.valueJson === "disabled"
+    rejSetting?.valueJson === "optional" || rejSetting?.valueJson === "disabled"
       ? rejSetting.valueJson
-      : "optional";
+      : "required";
 
   return (
     <div className="space-y-4">

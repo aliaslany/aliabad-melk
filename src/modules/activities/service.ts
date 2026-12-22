@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, lte } from "drizzle-orm";
 import { z } from "zod";
 import { withDbContext, type AppDatabase, type DbContext } from "@/db";
-import { agencyRequestCases, followUps, interactions, visits } from "@/db/schema";
+import { agencyMembers, agencyRequestCases, followUps, interactions, visits } from "@/db/schema";
 
 export const createFollowUpSchema = z.object({
   caseId: z.string().uuid().optional().nullable(),
@@ -34,6 +34,7 @@ export const createInteractionSchema = z.object({
   summary: z.string().trim().min(2).max(2000),
   outcome: z.string().trim().max(500).optional().nullable(),
   isVisibleToCustomer: z.boolean().optional().default(false),
+  requiresNextAction: z.boolean().optional().default(false),
   nextFollowUpAt: z.string().datetime().optional().nullable(),
 });
 
@@ -125,13 +126,17 @@ export async function createInteraction(
     input: z.input<typeof createInteractionSchema>;
   }
 ) {
-  return withDbContext(db, params.ctx, async (tx) => {
+  const nextDue = params.input.nextFollowUpAt
+    ? new Date(params.input.nextFollowUpAt)
+    : null;
+
+  const created = await withDbContext(db, params.ctx, async (tx) => {
     await ensureCaseOperational(tx, params.agencyId, params.input.caseId);
     // Internal notes must NEVER be accidentally marked visible to customer
     const visibleToCustomer =
       params.input.type === "INTERNAL_NOTE" ? false : Boolean(params.input.isVisibleToCustomer);
 
-    const [created] = await tx
+    const [row] = await tx
       .insert(interactions)
       .values({
         agencyId: params.agencyId,
@@ -142,14 +147,60 @@ export async function createInteraction(
         summary: params.input.summary,
         outcome: params.input.outcome ?? null,
         isVisibleToCustomer: visibleToCustomer,
-        nextFollowUpAt: params.input.nextFollowUpAt
-          ? new Date(params.input.nextFollowUpAt)
-          : null,
+        requiresNextAction: Boolean(params.input.requiresNextAction),
+        nextFollowUpAt: nextDue,
         createdByUserId: params.actorUserId,
       })
       .returning();
-    return created!;
+
+    if (params.input.caseId && params.input.requiresNextAction && nextDue) {
+      const [member] = await tx
+        .select({ id: agencyMembers.id })
+        .from(agencyMembers)
+        .where(
+          and(
+            eq(agencyMembers.agencyId, params.agencyId),
+            eq(agencyMembers.userId, params.actorUserId),
+            eq(agencyMembers.isActive, true)
+          )
+        )
+        .limit(1);
+      if (member) {
+        await tx.insert(followUps).values({
+          agencyId: params.agencyId,
+          caseId: params.input.caseId,
+          customerId: params.input.customerId ?? null,
+          assignedMemberId: member.id,
+          title: `پیگیری بعدی: ${params.input.summary.slice(0, 80)}`,
+          dueAt: nextDue,
+          createdByUserId: params.actorUserId,
+        });
+      }
+    }
+
+    return row!;
   });
+
+  // Flowchart 1 decision node: «نیاز به اقدام بعدی؟» — safe narrow system update after RLS check passed
+  if (params.input.caseId) {
+    await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      await tx
+        .update(agencyRequestCases)
+        .set({
+          requiresNextAction: Boolean(params.input.requiresNextAction),
+          nextActionDueAt: params.input.requiresNextAction ? nextDue : null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(agencyRequestCases.id, params.input.caseId!),
+            eq(agencyRequestCases.agencyId, params.agencyId)
+          )
+        );
+    });
+  }
+
+  return created;
 }
 
 export async function listScopedActivities(db: AppDatabase, ctx: DbContext) {

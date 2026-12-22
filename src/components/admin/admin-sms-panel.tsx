@@ -37,6 +37,7 @@ export function AdminSmsPanel({
         body: JSON.stringify({
           eventCode: row.eventCode,
           melipayamakBodyId: row.melipayamakBodyId || null,
+          bodyPreviewFa: row.bodyPreviewFa,
           isEnabled: row.isEnabled,
         }),
       });
@@ -98,7 +99,23 @@ export function AdminSmsPanel({
                 فعال
               </label>
             </div>
-            <p className="text-xs text-ink-muted">{t.bodyPreviewFa}</p>
+            <textarea
+              rows={2}
+              value={t.bodyPreviewFa}
+              onChange={(e) =>
+                setTemplates((prev) =>
+                  prev.map((row) =>
+                    row.eventCode === t.eventCode
+                      ? { ...row, bodyPreviewFa: e.target.value }
+                      : row
+                  )
+                )
+              }
+              className="w-full rounded-xl border border-border bg-surface px-3 py-1.5 text-xs outline-none focus:border-brand"
+            />
+            <p className="text-[11px] text-ink-muted">
+              توجه: در ارسال پترن ملی‌پیامک، متن نهایی باید با الگوی تأییدشده <span className="font-mono">bodyId</span> هم‌خوانی داشته باشد.
+            </p>
             <div className="flex flex-wrap items-center gap-2">
               <input
                 dir="ltr"

@@ -25,6 +25,8 @@ export function AgentCasesClient({
   const [summary, setSummary] = useState("");
   const [outcome, setOutcome] = useState("");
   const [visibleToCustomer, setVisibleToCustomer] = useState(true);
+  const [requiresNextAction, setRequiresNextAction] = useState(false);
+  const [nextFollowUpAt, setNextFollowUpAt] = useState("");
   const [visitDate, setVisitDate] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +45,8 @@ export function AgentCasesClient({
           summary,
           outcome: outcome || null,
           isVisibleToCustomer: type === "INTERNAL_NOTE" ? false : visibleToCustomer,
+          requiresNextAction,
+          nextFollowUpAt: requiresNextAction && nextFollowUpAt ? new Date(nextFollowUpAt).toISOString() : null,
         },
       }),
     });
@@ -51,9 +55,15 @@ export function AgentCasesClient({
       setError(data.message ?? "ثبت تعامل ناموفق بود.");
       return;
     }
-    setFeedback("اقدام با موفقیت در تاریخچه پرونده ثبت شد.");
+    setFeedback(
+      requiresNextAction
+        ? "اقدام ثبت شد و پرونده در صف پیگیری باقی ماند."
+        : "اقدام ثبت شد (در انتظار نتیجه معامله یا پایان مدت)."
+    );
     setSummary("");
     setOutcome("");
+    setRequiresNextAction(false);
+    setNextFollowUpAt("");
   }
 
   async function scheduleVisit(caseId: string) {
@@ -148,6 +158,22 @@ export function AgentCasesClient({
                     />
                     قابل مشاهده برای مشتری
                   </label>
+                ) : null}
+                <label className="flex items-center gap-1.5 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={requiresNextAction}
+                    onChange={(e) => setRequiresNextAction(e.target.checked)}
+                  />
+                  نیاز به اقدام بعدی؟
+                </label>
+                {requiresNextAction ? (
+                  <input
+                    type="datetime-local"
+                    value={nextFollowUpAt}
+                    onChange={(e) => setNextFollowUpAt(e.target.value)}
+                    className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+                  />
                 ) : null}
                 <button
                   type="button"

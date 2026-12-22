@@ -11,6 +11,8 @@ import {
   createPropertyTypeSchema,
   getCatalogSnapshot,
   togglePropertyTypeActive,
+  updateLocation,
+  updateLocationSchema,
 } from "@/modules/catalog/service";
 
 const postSchema = z.discriminatedUnion("kind", [
@@ -18,10 +20,10 @@ const postSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("location"), data: createLocationSchema }),
 ]);
 
-const patchSchema = z.object({
-  id: z.string().uuid(),
-  isActive: z.boolean(),
-});
+const patchSchema = z.union([
+  z.object({ kind: z.literal("location"), data: updateLocationSchema }),
+  z.object({ id: z.string().uuid(), isActive: z.boolean() }),
+]);
 
 export async function GET(request: NextRequest) {
   try {
@@ -70,8 +72,17 @@ export async function PATCH(request: NextRequest) {
       await resolveSessionByToken(db, request.cookies.get(SESSION_COOKIE_NAME)?.value)
     );
     const body = patchSchema.parse(await request.json());
+    if ("kind" in body) {
+      const updated = await updateLocation(db, {
+        input: body.data,
+        actorUserId: auth.userId,
+        ipAddress: getClientIp(request),
+      });
+      return NextResponse.json({ ok: true, item: updated });
+    }
     const updated = await togglePropertyTypeActive(db, {
-      ...body,
+      id: body.id,
+      isActive: body.isActive,
       actorUserId: auth.userId,
       ipAddress: getClientIp(request),
     });

@@ -40,6 +40,14 @@ const envSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
 
+  NEXT_PUBLIC_MAP_TILE_URL: z
+    .string()
+    .url()
+    .default("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"),
+  NEXT_PUBLIC_MAP_ATTRIBUTION: z
+    .string()
+    .default("© OpenStreetMap contributors"),
+
   SEED_CENTRAL_ADMIN_PHONE: optionalNonEmpty,
   SEED_CENTRAL_ADMIN_NAME: z.string().default("مدیریت مرکزی علی‌آباد ملک"),
 });

@@ -30,10 +30,13 @@ export const users = pgTable(
   {
     id: uuid("id").defaultRandom().primaryKey(),
     phone: text("phone").notNull(),
+    firstName: text("first_name"),
+    lastName: text("last_name"),
     fullName: text("full_name"),
     email: text("email"),
     isActive: boolean("is_active").notNull().default(true),
     isBanned: boolean("is_banned").notNull().default(false),
+    profileCompletedAt: timestamp("profile_completed_at", { withTimezone: true }),
     phoneVerifiedAt: timestamp("phone_verified_at", { withTimezone: true }),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

@@ -26,8 +26,15 @@ export async function POST(request: NextRequest) {
         ok: true,
         trackingCode: created.request.trackingCode,
         caseId: created.case.id,
+        submissionGroupId: created.submissionGroupId,
         agencyNameFa: created.agency.nameFa,
         responseDeadlineAt: created.case.responseDeadlineAt,
+        cases: created.cases.map((item) => ({
+          caseId: item.case.id,
+          trackingCode: item.request.trackingCode,
+          kind: item.request.kind,
+          customerRoleCode: item.request.customerRoleCode,
+        })),
       },
       { status: 201 }
     );

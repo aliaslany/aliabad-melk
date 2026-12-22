@@ -29,7 +29,10 @@ export type AuthContext = {
   sessionId: string;
   userId: string;
   phone: string;
+  firstName: string | null;
+  lastName: string | null;
   fullName: string | null;
+  profileCompleted: boolean;
   roleCodes: string[];
   isCentralAdmin: boolean;
   activeAgencyId: string | null;
@@ -79,7 +82,10 @@ export async function resolveSessionByToken(
       activeAgencyId: sessions.activeAgencyId,
       userId: users.id,
       phone: users.phone,
+      firstName: users.firstName,
+      lastName: users.lastName,
       fullName: users.fullName,
+      profileCompletedAt: users.profileCompletedAt,
       isActive: users.isActive,
       isBanned: users.isBanned,
     })
@@ -130,7 +136,12 @@ export async function resolveSessionByToken(
     sessionId: row.sessionId,
     userId: row.userId,
     phone: row.phone,
+    firstName: row.firstName,
+    lastName: row.lastName,
     fullName: row.fullName,
+    profileCompleted: Boolean(
+      row.profileCompletedAt || (row.firstName?.trim() && row.lastName?.trim())
+    ),
     roleCodes,
     isCentralAdmin: roleCodes.includes("CENTRAL_ADMIN"),
     activeAgencyId,

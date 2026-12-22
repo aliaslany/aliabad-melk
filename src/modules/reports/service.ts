@@ -101,13 +101,19 @@ export async function getCentralAdminStats(db: AppDatabase) {
         .from(agencies)
         .where(eq(agencies.status, "PENDING_VERIFICATION")),
       tx.select({ n: count() }).from(users),
-      tx.select({ n: count() }).from(publicRequests),
-      tx.select({ n: count() }).from(agencyRequestCases),
+      tx
+        .select({ n: count() })
+        .from(publicRequests)
+        .where(eq(publicRequests.isDraft, false)),
+      tx
+        .select({ n: count() })
+        .from(agencyRequestCases)
+        .where(sql`${agencyRequestCases.status} <> 'DRAFT'`),
       tx
         .select({ n: count() })
         .from(agencyRequestCases)
         .where(
-          sql`${agencyRequestCases.officeResponseStatus} IN ('ACCEPTED', 'REJECTED')`
+          sql`${agencyRequestCases.officeResponseStatus} IN ('ACCEPTED', 'REJECTED', 'NEEDS_REVISION')`
         ),
       tx
         .select({ n: count() })

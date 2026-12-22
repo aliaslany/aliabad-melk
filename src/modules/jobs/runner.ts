@@ -1,12 +1,15 @@
-import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { withDbContext, type AppDatabase } from "@/db";
 import {
   agencies,
   agencyRequestCases,
+  agencySettings,
   assignments,
   notifications,
   publicRequests,
+  reviewActions,
   smsMessages,
+  systemSettings,
   users,
 } from "@/db/schema";
 import { writeAuditLog } from "@/modules/audit/service";
@@ -18,10 +21,12 @@ const JOB_ADVISORY_LOCK_ID = 72409155;
 
 export type JobRunSummary = {
   skippedLocked: boolean;
+  preSlaWarnedCount: number;
   slaExpiredCount: number;
   reminderSentCount: number;
   handlingExpiredCount: number;
   smsPolledCount: number;
+  smsRetriedCount: number;
 };
 
 /**
@@ -41,22 +46,102 @@ export async function runScheduledJobs(
   if (!lockRes[0]?.locked) {
     return {
       skippedLocked: true,
+      preSlaWarnedCount: 0,
       slaExpiredCount: 0,
       reminderSentCount: 0,
       handlingExpiredCount: 0,
       smsPolledCount: 0,
+      smsRetriedCount: 0,
     };
   }
 
+  let preSlaWarnedCount = 0;
   let slaExpiredCount = 0;
   let reminderSentCount = 0;
   let handlingExpiredCount = 0;
   let smsPolledCount = 0;
+  let smsRetriedCount = 0;
 
   try {
+    // Load configurable notification timing & retry policy from Central Admin settings
+    const settingRows = await db
+      .select()
+      .from(systemSettings)
+      .where(
+        inArray(systemSettings.key, [
+          "pre_sla_warning_hours_default",
+          "pre_handling_expiry_reminder_hours",
+          "sms_retry_max_attempts",
+          "sms_retry_backoff_minutes",
+        ])
+      );
+    const settingsMap = new Map(settingRows.map((r) => [r.key, r.valueJson]));
+    const preSlaWarnHours =
+      typeof settingsMap.get("pre_sla_warning_hours_default") === "number"
+        ? (settingsMap.get("pre_sla_warning_hours_default") as number)
+        : 4;
+    const preExpiryHours =
+      typeof settingsMap.get("pre_handling_expiry_reminder_hours") === "number"
+        ? (settingsMap.get("pre_handling_expiry_reminder_hours") as number)
+        : 24;
+    const smsMaxAttempts =
+      typeof settingsMap.get("sms_retry_max_attempts") === "number"
+        ? (settingsMap.get("sms_retry_max_attempts") as number)
+        : 3;
+    const backoffRaw = settingsMap.get("sms_retry_backoff_minutes");
+    const smsBackoffMins = Array.isArray(backoffRaw)
+      ? backoffRaw.filter((n): n is number => typeof n === "number")
+      : [2, 10, 30];
+
+    // 0. Pre-SLA warning SMS to agency before 24h deadline expires
+    const preSlaThreshold = new Date(now.getTime() + preSlaWarnHours * 3_600_000);
+    const preSlaDue = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      return tx
+        .update(agencyRequestCases)
+        .set({ preSlaWarningSentAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(agencyRequestCases.status, "PENDING_OFFICE_RESPONSE"),
+            isNull(agencyRequestCases.preSlaWarningSentAt),
+            isNotNull(agencyRequestCases.responseDeadlineAt),
+            lte(agencyRequestCases.responseDeadlineAt, preSlaThreshold),
+            sql`${agencyRequestCases.responseDeadlineAt} > ${now.toISOString()}::timestamptz`
+          )
+        )
+        .returning();
+    });
+
+    for (const c of preSlaDue) {
+      const [settings] = await db
+        .select({ notifyPhone: agencySettings.defaultResponseNotifyPhone })
+        .from(agencySettings)
+        .where(eq(agencySettings.agencyId, c.agencyId))
+        .limit(1);
+      const [req] = await db
+        .select({ trackingCode: publicRequests.trackingCode })
+        .from(publicRequests)
+        .where(eq(publicRequests.id, c.requestId))
+        .limit(1);
+      if (settings?.notifyPhone && req && c.responseDeadlineAt) {
+        const hoursLeft = Math.max(
+          1,
+          Math.ceil((c.responseDeadlineAt.getTime() - now.getTime()) / 3_600_000)
+        );
+        await sendSystemPatternSms(db, {
+          eventCode: "CASE_RESPONSE_DEADLINE_SOON",
+          to: settings.notifyPhone,
+          variables: [req.trackingCode, String(hoursLeft)],
+          agencyId: c.agencyId,
+          dedupKey: `PRE_SLA:${c.id}:${c.responseDeadlineAt.toISOString()}`,
+          provider,
+        });
+        preSlaWarnedCount += 1;
+      }
+    }
+
     // 1. Timer A expiry: PENDING_OFFICE_RESPONSE past 24h SLA -> NO_RESPONSE (NO auto-transfer!)
     const expiredSlaCases = await withDbContext(db, { isSystemJob: true }, async (tx) => {
-      return tx
+      const updated = await tx
         .update(agencyRequestCases)
         .set({
           status: "NO_RESPONSE",
@@ -67,10 +152,24 @@ export async function runScheduledJobs(
         .where(
           and(
             eq(agencyRequestCases.status, "PENDING_OFFICE_RESPONSE"),
+            isNotNull(agencyRequestCases.responseDeadlineAt),
             lte(agencyRequestCases.responseDeadlineAt, now)
           )
         )
         .returning();
+
+      for (const c of updated) {
+        await tx.insert(reviewActions).values({
+          agencyId: c.agencyId,
+          requestId: c.requestId,
+          caseId: c.id,
+          actionType: "SLA_EXPIRED",
+          fromStatus: "PENDING_OFFICE_RESPONSE",
+          toStatus: "NO_RESPONSE",
+          actorRole: "SYSTEM",
+        });
+      }
+      return updated;
     });
 
     for (const c of expiredSlaCases) {
@@ -119,8 +218,8 @@ export async function runScheduledJobs(
       }
     }
 
-    // 2. Timer B 24h pre-expiry reminder (fires ONCE per active period via reminderSentAt)
-    const reminderThreshold = new Date(now.getTime() + 24 * 3_600_000);
+    // 2. Timer B configurable pre-expiry reminder (fires ONCE per active period via reminderSentAt)
+    const reminderThreshold = new Date(now.getTime() + preExpiryHours * 3_600_000);
     const dueReminders = await withDbContext(db, { isSystemJob: true }, async (tx) => {
       return tx
         .update(agencyRequestCases)
@@ -255,12 +354,70 @@ export async function runScheduledJobs(
       }
     }
 
+    // 5. Retry transient FAILED bulk/system SMS messages with backoff (capped at smsMaxAttempts)
+    const failedToRetry = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      return tx
+        .select()
+        .from(smsMessages)
+        .where(
+          and(
+            eq(smsMessages.status, "FAILED"),
+            isNotNull(smsMessages.batchId),
+            lt(smsMessages.attempts, smsMaxAttempts),
+            isNotNull(smsMessages.bodyText),
+            sql`${smsMessages.eventCode} <> 'OTP_LOGIN'`,
+            or(isNull(smsMessages.nextRetryAt), lte(smsMessages.nextRetryAt, now))
+          )
+        )
+        .limit(20);
+    });
+
+    for (const msg of failedToRetry) {
+      if (!msg.bodyText) continue;
+      smsRetriedCount += 1;
+      const attemptNum = msg.attempts + 1;
+      const backoffMin =
+        smsBackoffMins[Math.min(msg.attempts, Math.max(0, smsBackoffMins.length - 1))] ?? 10;
+      const res = await provider
+        .sendText({
+          to: msg.recipientPhone,
+          text: msg.bodyText,
+          from: msg.senderNumber ?? undefined,
+        })
+        .catch((err: unknown) => ({
+          ok: false,
+          providerStatusCode: "EXCEPTION",
+          errorMessage: err instanceof Error ? err.message : "Retry error",
+          providerRecId: undefined,
+        }));
+
+      await withDbContext(db, { isSystemJob: true }, async (tx) => {
+        await tx
+          .update(smsMessages)
+          .set({
+            attempts: attemptNum,
+            status: res.ok ? "SENT" : "FAILED",
+            providerRecId: res.providerRecId ?? msg.providerRecId,
+            providerStatusCode: res.providerStatusCode,
+            lastError: res.ok ? null : (res.errorMessage ?? null),
+            sentAt: res.ok ? now : null,
+            nextRetryAt:
+              res.ok || attemptNum >= smsMaxAttempts
+                ? null
+                : new Date(now.getTime() + backoffMin * 60_000),
+          })
+          .where(eq(smsMessages.id, msg.id));
+      });
+    }
+
     return {
       skippedLocked: false,
+      preSlaWarnedCount,
       slaExpiredCount,
       reminderSentCount,
       handlingExpiredCount,
       smsPolledCount,
+      smsRetriedCount,
     };
   } finally {
     await db.execute(sql`SELECT pg_advisory_unlock(${JOB_ADVISORY_LOCK_ID})`);

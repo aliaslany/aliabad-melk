@@ -53,6 +53,7 @@ async function main() {
       "access_logs",
       "assignment_history",
       "case_transfer_history",
+      "review_actions",
     ]) {
       await sql.unsafe(
         `REVOKE UPDATE, DELETE, TRUNCATE ON TABLE ${immutableTable} FROM ${roleName}`

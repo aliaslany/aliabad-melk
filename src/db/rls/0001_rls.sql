@@ -446,3 +446,147 @@ CREATE POLICY documents_insert_policy ON documents FOR INSERT WITH CHECK (
   OR uploaded_by_user_id = app_current_user_id()
   OR (agency_id IS NOT NULL AND app_can_manage_agency(agency_id))
 );
+
+-- 9. v2 Workflow & Location Governance RLS
+ALTER TABLE location_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE location_requests FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS location_requests_select_policy ON location_requests;
+DROP POLICY IF EXISTS location_requests_insert_policy ON location_requests;
+DROP POLICY IF EXISTS location_requests_update_policy ON location_requests;
+
+CREATE POLICY location_requests_select_policy ON location_requests FOR SELECT USING (
+  app_is_system_job()
+  OR app_is_central_admin()
+  OR requested_by_user_id = app_current_user_id()
+);
+CREATE POLICY location_requests_insert_policy ON location_requests FOR INSERT WITH CHECK (
+  app_is_system_job()
+  OR requested_by_user_id = app_current_user_id()
+);
+CREATE POLICY location_requests_update_policy ON location_requests FOR UPDATE USING (
+  app_is_system_job()
+  OR app_is_central_admin()
+) WITH CHECK (
+  app_is_system_job()
+  OR app_is_central_admin()
+);
+
+ALTER TABLE record_locations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE record_locations FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS record_locations_select_policy ON record_locations;
+DROP POLICY IF EXISTS record_locations_insert_policy ON record_locations;
+DROP POLICY IF EXISTS record_locations_delete_policy ON record_locations;
+
+CREATE POLICY record_locations_select_policy ON record_locations FOR SELECT USING (
+  app_is_system_job()
+  OR app_is_central_admin()
+  OR EXISTS (
+    SELECT 1 FROM public_requests r
+    WHERE r.id = record_locations.request_id
+      AND r.customer_user_id = app_current_user_id()
+  )
+  OR EXISTS (
+    SELECT 1 FROM agency_request_cases c
+    WHERE c.request_id = record_locations.request_id
+      AND (
+        app_can_read_agency(c.agency_id)
+        OR (
+          c.agency_id = app_current_agency_id()
+          AND app_current_agency_role() = 'AGENT'
+          AND EXISTS (
+            SELECT 1 FROM assignments a
+            WHERE a.agency_id = c.agency_id
+              AND a.case_id = c.id
+              AND a.assigned_to_user_id = app_current_user_id()
+              AND a.is_active = true
+          )
+        )
+      )
+  )
+);
+CREATE POLICY record_locations_insert_policy ON record_locations FOR INSERT WITH CHECK (
+  app_is_system_job()
+  OR EXISTS (
+    SELECT 1 FROM public_requests r
+    WHERE r.id = record_locations.request_id
+      AND r.customer_user_id = app_current_user_id()
+  )
+);
+CREATE POLICY record_locations_delete_policy ON record_locations FOR DELETE USING (
+  app_is_system_job()
+  OR EXISTS (
+    SELECT 1 FROM public_requests r
+    WHERE r.id = record_locations.request_id
+      AND r.customer_user_id = app_current_user_id()
+      AND r.is_draft = true
+  )
+);
+
+ALTER TABLE record_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE record_versions FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS record_versions_select_policy ON record_versions;
+DROP POLICY IF EXISTS record_versions_insert_policy ON record_versions;
+DROP POLICY IF EXISTS record_versions_update_policy ON record_versions;
+
+CREATE POLICY record_versions_select_policy ON record_versions FOR SELECT USING (
+  app_is_system_job()
+  OR customer_user_id = app_current_user_id()
+  OR (agency_id IS NOT NULL AND app_can_read_agency(agency_id))
+  OR (
+    agency_id = app_current_agency_id()
+    AND app_current_agency_role() = 'AGENT'
+    AND is_current = true
+    AND status = 'APPROVED'
+    AND EXISTS (
+      SELECT 1 FROM assignments a
+      WHERE a.agency_id = record_versions.agency_id
+        AND a.case_id = record_versions.case_id
+        AND a.assigned_to_user_id = app_current_user_id()
+        AND a.is_active = true
+    )
+  )
+);
+CREATE POLICY record_versions_insert_policy ON record_versions FOR INSERT WITH CHECK (
+  app_is_system_job()
+  OR customer_user_id = app_current_user_id()
+  OR (agency_id IS NOT NULL AND app_can_manage_agency(agency_id))
+);
+CREATE POLICY record_versions_update_policy ON record_versions FOR UPDATE USING (
+  app_is_system_job()
+  OR (agency_id IS NOT NULL AND app_can_manage_agency(agency_id))
+  OR (customer_user_id = app_current_user_id() AND status = 'DRAFT')
+) WITH CHECK (
+  app_is_system_job()
+  OR (agency_id IS NOT NULL AND app_can_manage_agency(agency_id))
+  OR customer_user_id = app_current_user_id()
+);
+
+ALTER TABLE review_actions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE review_actions FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS review_actions_select_policy ON review_actions;
+DROP POLICY IF EXISTS review_actions_insert_policy ON review_actions;
+
+CREATE POLICY review_actions_select_policy ON review_actions FOR SELECT USING (
+  app_is_system_job()
+  OR app_is_central_admin()
+  OR (agency_id IS NOT NULL AND app_can_read_agency(agency_id))
+  OR EXISTS (
+    SELECT 1 FROM public_requests r
+    WHERE r.id = review_actions.request_id
+      AND r.customer_user_id = app_current_user_id()
+  )
+);
+CREATE POLICY review_actions_insert_policy ON review_actions FOR INSERT WITH CHECK (
+  app_is_system_job()
+  OR app_is_central_admin()
+  OR (agency_id IS NOT NULL AND app_can_manage_agency(agency_id))
+  OR EXISTS (
+    SELECT 1 FROM public_requests r
+    WHERE r.id = review_actions.request_id
+      AND r.customer_user_id = app_current_user_id()
+  )
+);
