@@ -267,6 +267,55 @@ export async function saveDraftSubmission(
   });
 }
 
+export async function getDraftSubmission(
+  db: AppDatabase,
+  params: { customerUserId: string; draftCaseId: string }
+) {
+  return withDbContext(db, { userId: params.customerUserId }, async (tx) => {
+    const [caseRow] = await tx
+      .select()
+      .from(agencyRequestCases)
+      .where(
+        and(
+          eq(agencyRequestCases.id, params.draftCaseId),
+          eq(agencyRequestCases.customerUserId, params.customerUserId),
+          eq(agencyRequestCases.status, "DRAFT")
+        )
+      )
+      .limit(1);
+    if (!caseRow) return null;
+
+    const [reqRow] = await tx
+      .select()
+      .from(publicRequests)
+      .where(eq(publicRequests.id, caseRow.requestId))
+      .limit(1);
+    if (!reqRow) return null;
+
+    return {
+      draftCaseId: caseRow.id,
+      agencyId: caseRow.agencyId,
+      kind: reqRow.kind,
+      dealTypeId: reqRow.dealTypeId,
+      propertyTypeId: reqRow.propertyTypeId,
+      locationId: reqRow.locationId,
+      pendingLocationRequestId: reqRow.pendingLocationRequestId,
+      manualLocationName: reqRow.manualLocationName,
+      latitude: reqRow.latitude,
+      longitude: reqRow.longitude,
+      addressNote: reqRow.addressNote,
+      title: reqRow.title === "پیش‌نویس بدون عنوان" ? "" : reqRow.title,
+      description: reqRow.description ?? "",
+      areaSqm: reqRow.areaSqm,
+      priceTotalToman: reqRow.priceTotalToman,
+      depositToman: reqRow.depositToman,
+      monthlyRentToman: reqRow.monthlyRentToman,
+      deedStatus: reqRow.deedStatus ?? "",
+      payload: (reqRow.payloadJson ?? {}) as Record<string, unknown>,
+    };
+  });
+}
+
 /**
  * Submits one or multiple selected roles in a single intake flow.
  * - Multi-role rule (Guide PDF p. 2): creates ONE independent `public_requests` + `agency_request_cases`
