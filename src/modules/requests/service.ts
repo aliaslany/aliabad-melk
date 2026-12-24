@@ -8,6 +8,7 @@ import {
   agencySettings,
   consentRecords,
   dealTypes,
+  documents,
   fileAccessPermissions,
   publicRequestCriteria,
   publicRequestDocuments,
@@ -120,6 +121,7 @@ const DRAFT_META_KEY = "_draftMeta";
 const draftMetaSchema = z.object({
   roles: z.array(roleSelectionSchema).min(1).max(10).optional(),
   desiredLocationIds: z.array(z.string().uuid()).optional(),
+  documentIds: z.array(z.string().uuid()).max(10).optional(),
 });
 
 function stripDraftMeta(payload?: Record<string, unknown> | null): Record<string, unknown> {
@@ -176,18 +178,35 @@ export async function saveDraftSubmission(
   const now = params.now ?? new Date();
   const parsedDraft = saveDraftSchema.parse(params.input);
   const targetAgency = await resolveTargetAgency(db, parsedDraft.selectedAgencyId);
-  const draftPayloadJson = {
-    ...stripDraftMeta(parsedDraft.payload),
-    [DRAFT_META_KEY]: {
-      roles:
-        parsedDraft.roles && parsedDraft.roles.length > 0
-          ? parsedDraft.roles
-          : [{ dealTypeId: parsedDraft.dealTypeId, kind: parsedDraft.kind }],
-      desiredLocationIds: parsedDraft.desiredLocationIds ?? [],
-    },
-  };
 
   return withDbContext(db, { userId: params.customerUserId, isSystemJob: true }, async (tx) => {
+    const requestedDocIds = parsedDraft.documentIds ?? [];
+    let verifiedDocIds: string[] = [];
+    if (requestedDocIds.length > 0) {
+      const ownedDocs = await tx
+        .select({ id: documents.id })
+        .from(documents)
+        .where(
+          and(
+            eq(documents.ownerUserId, params.customerUserId),
+            inArray(documents.id, requestedDocIds)
+          )
+        );
+      const ownedSet = new Set(ownedDocs.map((d) => d.id));
+      verifiedDocIds = requestedDocIds.filter((id) => ownedSet.has(id));
+    }
+
+    const draftPayloadJson = {
+      ...stripDraftMeta(parsedDraft.payload),
+      [DRAFT_META_KEY]: {
+        roles:
+          parsedDraft.roles && parsedDraft.roles.length > 0
+            ? parsedDraft.roles
+            : [{ dealTypeId: parsedDraft.dealTypeId, kind: parsedDraft.kind }],
+        desiredLocationIds: parsedDraft.desiredLocationIds ?? [],
+        documentIds: verifiedDocIds,
+      },
+    };
     if (params.draftCaseId) {
       const [existingCase] = await tx
         .select()
@@ -330,6 +349,35 @@ export async function getDraftSubmission(
         : reqRow.kind === "CLIENT_REQUEST" && reqRow.locationId
         ? [reqRow.locationId]
         : [];
+    const savedDocIds = parsedMeta.success ? parsedMeta.data.documentIds ?? [] : [];
+    let savedDocuments: Array<{
+      id: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      category: string;
+    }> = [];
+    if (savedDocIds.length > 0) {
+      const docRows = await tx
+        .select({
+          id: documents.id,
+          originalName: documents.originalName,
+          mimeType: documents.mimeType,
+          sizeBytes: documents.sizeBytes,
+          category: documents.category,
+        })
+        .from(documents)
+        .where(
+          and(
+            eq(documents.ownerUserId, params.customerUserId),
+            inArray(documents.id, savedDocIds)
+          )
+        );
+      const docById = new Map(docRows.map((d) => [d.id, d]));
+      savedDocuments = savedDocIds
+        .map((id) => docById.get(id))
+        .filter((d): d is NonNullable<typeof d> => Boolean(d));
+    }
 
     return {
       draftCaseId: caseRow.id,
@@ -340,6 +388,7 @@ export async function getDraftSubmission(
       propertyTypeId: reqRow.propertyTypeId,
       locationId: reqRow.locationId,
       desiredLocationIds: savedDesiredLocationIds,
+      documents: savedDocuments,
       pendingLocationRequestId: reqRow.pendingLocationRequestId,
       manualLocationName: reqRow.manualLocationName,
       latitude: reqRow.latitude,

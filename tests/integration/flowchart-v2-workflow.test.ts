@@ -6,6 +6,7 @@ import {
   agencyMembers,
   agencyRequestCases,
   dealTypes,
+  documents,
   locationRequests,
   locations,
   propertyTypes,
@@ -17,6 +18,7 @@ import {
 import { assignOrReassignCase } from "@/modules/assignments/service";
 import {
   agencyArchiveCase,
+  customerAddOrReplaceDocuments,
   customerArchiveCase,
   customerResubmitRevisedCase,
   customerSetHandlingDuration,
@@ -170,6 +172,34 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
     const sms = new MockSmsProvider();
     const t0 = new Date("2026-12-01T10:00:00Z");
 
+    const [ownDoc, foreignDoc] = await withDbContext(appDb, { isSystemJob: true }, async (tx) =>
+      tx
+        .insert(documents)
+        .values([
+          {
+            ownerUserId: cust1UserId,
+            category: "PROPERTY_PHOTO",
+            storageKey: `draft-own-${suffix}.jpg`,
+            originalName: "own.jpg",
+            mimeType: "image/jpeg",
+            sizeBytes: 1234,
+            sha256: "1".repeat(64),
+            uploadedByUserId: cust1UserId,
+          },
+          {
+            ownerUserId: cust2UserId,
+            category: "DEED",
+            storageKey: `draft-foreign-${suffix}.pdf`,
+            originalName: "foreign.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 2345,
+            sha256: "2".repeat(64),
+            uploadedByUserId: cust2UserId,
+          },
+        ])
+        .returning()
+    );
+
     const draft = await saveDraftSubmission(appDb, {
       customerUserId: cust1UserId,
       input: {
@@ -182,6 +212,7 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
         propertyTypeId: propTypeId,
         selectedAgencyId: agencyId,
         desiredLocationIds: [locationId],
+        documentIds: [ownDoc!.id, foreignDoc!.id],
         exactAddress: "خیابان امام، پلاک ۱۲",
         ownerContact: "09110001234",
         payload: { hasBuilding: true },
@@ -212,6 +243,7 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
       { dealTypeId: buyDealId, kind: "CLIENT_REQUEST" },
     ]);
     expect(loadedDraft?.desiredLocationIds).toEqual([locationId]);
+    expect(loadedDraft?.documents.map((d) => d.id)).toEqual([ownDoc!.id]);
     expect(loadedDraft?.exactAddress).toBe("خیابان امام، پلاک ۱۲");
     expect(loadedDraft?.ownerContact).toBe("09110001234");
     expect(loadedDraft?.payload).toEqual({ hasBuilding: true });
@@ -247,6 +279,20 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
     expect(submitted.case.status).toBe("PENDING_OFFICE_RESPONSE");
     expect(submitted.case.responseDeadlineAt).toBeInstanceOf(Date);
     expect("_draftMeta" in ((submitted.request.payloadJson ?? {}) as Record<string, unknown>)).toBe(false);
+
+    // Replacing a document not linked to this case MUST be rejected server-side
+    await expect(
+      customerAddOrReplaceDocuments(appDb, {
+        customerUserId: cust1UserId,
+        caseId: submitted.case.id,
+        input: {
+          replaceDocumentId: foreignDoc!.id,
+          replacementDocumentId: ownDoc!.id,
+          addDocumentIds: [],
+          sectionKey: "ATTACHMENTS",
+        },
+      })
+    ).rejects.toThrow("متعلق به این پرونده نیست");
 
     // REQUEST_REVISION requires explanation
     await expect(

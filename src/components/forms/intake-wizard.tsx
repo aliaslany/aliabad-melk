@@ -42,6 +42,7 @@ type InitialDraft = {
   propertyTypeId: string;
   locationId: string | null;
   desiredLocationIds?: string[];
+  documents?: UploadedDocItem[];
   pendingLocationRequestId: string | null;
   manualLocationName: string | null;
   latitude: number | null;
@@ -164,7 +165,9 @@ export function IntakeWizard({
   const [focusCoords, setFocusCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Step 6: Uploads + Consent + Draft
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedDocItem[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedDocItem[]>(
+    initialDraft?.documents ?? []
+  );
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [draftCaseId, setDraftCaseId] = useState<string | null>(initialDraft?.draftCaseId ?? null);
   const [draftSavedMsg, setDraftSavedMsg] = useState<string | null>(
@@ -179,9 +182,12 @@ export function IntakeWizard({
   const selectedProp = propertyTypes.find((p) => p.id === propertyTypeId) ?? propertyTypes[0];
   const hasRequestRole = selectedRoleIds.some((id) => {
     const dt = dealTypes.find((d) => d.id === id);
-    return dt?.direction === "REQUEST";
+    return dt?.direction === "REQUEST" || (dt?.direction === "BOTH" && kind === "CLIENT_REQUEST");
   });
-  const isPurePropertyFile = !hasRequestRole && kind === "PROPERTY_FILE";
+  const hasPropertyRole = selectedRoleIds.some((id) => {
+    const dt = dealTypes.find((d) => d.id === id);
+    return dt?.direction === "OFFER" || (dt?.direction === "BOTH" && kind === "PROPERTY_FILE");
+  });
 
   // Fetch & merge 3-factor dynamic schemas across ALL selected roles + propertyType
   useEffect(() => {
@@ -346,8 +352,8 @@ export function IntakeWizard({
         };
       }),
       propertyTypeId: selectedProp!.id,
-      locationId: showManualLoc ? null : isPurePropertyFile ? locationId || null : desiredLocationIds[0] ?? null,
-      desiredLocationIds: !isPurePropertyFile ? desiredLocationIds : [],
+      locationId: showManualLoc ? null : hasPropertyRole ? locationId || null : null,
+      desiredLocationIds: !showManualLoc && hasRequestRole ? desiredLocationIds : [],
       pendingLocationRequestId,
       manualLocationName: showManualLoc && manualLocName.trim() ? manualLocName.trim() : null,
       latitude,
@@ -425,10 +431,10 @@ export function IntakeWizard({
       if (showManualLoc && isAuthenticated && !pendingLocationRequestId) {
         return "لطفاً ابتدا دکمه «ثبت درخواست افزودن مکان» را بزنید تا مکان جدید برای تأیید مدیر سامانه ثبت شود.";
       }
-      if (!showManualLoc && isPurePropertyFile && !locationId) {
+      if (!showManualLoc && hasPropertyRole && !locationId) {
         return "موقعیت ملک را انتخاب کنید.";
       }
-      if (!showManualLoc && !isPurePropertyFile && desiredLocationIds.length === 0) {
+      if (!showManualLoc && hasRequestRole && desiredLocationIds.length === 0) {
         return "حداقل یک محدوده مورد تقاضا انتخاب کنید.";
       }
       if (latitude == null || longitude == null) {
@@ -777,49 +783,60 @@ export function IntakeWizard({
                 placeholder="جستجو در محلات، روستاها و نام‌های محلی..."
                 className="w-full rounded-xl border border-border bg-surface px-3.5 py-2 text-sm outline-none focus:border-brand"
               />
-              {isPurePropertyFile ? (
-                <select
-                  value={locationId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setLocationId(id);
-                    const loc = locations.find((l) => l.id === id);
-                    if (loc?.latitude != null && loc.longitude != null) {
-                      setFocusCoords({ lat: loc.latitude, lng: loc.longitude });
-                    }
-                  }}
-                  className="w-full rounded-xl border border-border bg-surface px-3 py-2.5 text-sm"
-                >
-                  {filteredLocations.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.nameFa}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-xl border border-border bg-surface p-2 sm:grid-cols-2">
-                  {filteredLocations.map((l) => {
-                    const checked = desiredLocationIds.includes(l.id);
-                    return (
-                      <label key={l.id} className="flex items-center gap-2 text-xs text-ink">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            setDesiredLocationIds((prev) =>
-                              e.target.checked ? [...prev, l.id] : prev.filter((id) => id !== l.id)
-                            );
-                            if (e.target.checked && l.latitude != null && l.longitude != null) {
-                              setFocusCoords({ lat: l.latitude, lng: l.longitude });
-                            }
-                          }}
-                        />
+              {hasPropertyRole ? (
+                <div className="space-y-1">
+                  {hasRequestRole ? (
+                    <p className="text-xs font-medium text-ink">موقعیت ملک (برای جایگاه فایل ملکی)</p>
+                  ) : null}
+                  <select
+                    value={locationId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setLocationId(id);
+                      const loc = locations.find((l) => l.id === id);
+                      if (loc?.latitude != null && loc.longitude != null) {
+                        setFocusCoords({ lat: loc.latitude, lng: loc.longitude });
+                      }
+                    }}
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2.5 text-sm"
+                  >
+                    {filteredLocations.map((l) => (
+                      <option key={l.id} value={l.id}>
                         {l.nameFa}
-                      </label>
-                    );
-                  })}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              )}
+              ) : null}
+              {hasRequestRole ? (
+                <div className="space-y-1">
+                  {hasPropertyRole ? (
+                    <p className="text-xs font-medium text-ink">محدوده‌های مورد تقاضا (برای جایگاه درخواست مشتری)</p>
+                  ) : null}
+                  <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-xl border border-border bg-surface p-2 sm:grid-cols-2">
+                    {filteredLocations.map((l) => {
+                      const checked = desiredLocationIds.includes(l.id);
+                      return (
+                        <label key={l.id} className="flex items-center gap-2 text-xs text-ink">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setDesiredLocationIds((prev) =>
+                                e.target.checked ? [...prev, l.id] : prev.filter((id) => id !== l.id)
+                              );
+                              if (e.target.checked && l.latitude != null && l.longitude != null) {
+                                setFocusCoords({ lat: l.latitude, lng: l.longitude });
+                              }
+                            }}
+                          />
+                          {l.nameFa}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-3 rounded-xl border border-warning/40 bg-warning-soft/30 p-3">
@@ -918,11 +935,21 @@ export function IntakeWizard({
               <strong className="text-ink">موقعیت:</strong>{" "}
               {showManualLoc
                 ? `${manualLocName} (مکان در انتظار تأیید)`
-                : isPurePropertyFile
-                ? locations.find((l) => l.id === locationId)?.nameFa
-                : desiredLocationIds
-                    .map((id) => locations.find((l) => l.id === id)?.nameFa)
-                    .join("، ") || locations.find((l) => l.id === locationId)?.nameFa}
+                : [
+                    hasPropertyRole
+                      ? `موقعیت ملک: ${locations.find((l) => l.id === locationId)?.nameFa ?? "—"}`
+                      : null,
+                    hasRequestRole
+                      ? `محدوده‌های مورد تقاضا: ${
+                          desiredLocationIds
+                            .map((id) => locations.find((l) => l.id === id)?.nameFa)
+                            .filter(Boolean)
+                            .join("، ") || "—"
+                        }`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
             </p>
             <p dir="ltr" className="text-right tabular-nums">
               <strong className="text-ink">مختصات:</strong>{" "}

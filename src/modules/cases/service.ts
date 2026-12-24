@@ -1504,6 +1504,13 @@ export async function customerAddOrReplaceDocuments(
       );
 
     if (params.input.replaceDocumentId && params.input.replacementDocumentId) {
+      if (!activeDocs.some((d) => d.documentId === params.input.replaceDocumentId)) {
+        const err = new Error("فایل انتخاب‌شده برای جایگزینی متعلق به این پرونده نیست.") as Error & {
+          status?: number;
+        };
+        err.status = 400;
+        throw err;
+      }
       await tx
         .update(publicRequestDocuments)
         .set({ replacedByDocumentId: params.input.replacementDocumentId })

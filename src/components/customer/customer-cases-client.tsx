@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { FileUploader, type UploadedDocItem } from "@/components/forms/file-uploader";
@@ -133,13 +133,16 @@ export function CustomerCasesClient({
   const [editDesc, setEditDesc] = useState("");
   const [editSummary, setEditSummary] = useState("");
   const [editDocs, setEditDocs] = useState<UploadedDocItem[]>([]);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editLoadError, setEditLoadError] = useState<string | null>(null);
+  const editFetchSeq = useRef(0);
 
   // Version, docs & review history drawer
   const [detailCaseId, setDetailCaseId] = useState<string | null>(null);
   const [detailVersions, setDetailVersions] = useState<VersionItem[]>([]);
   const [detailActions, setDetailActions] = useState<ReviewActionItem[]>([]);
   const [detailDocs, setDetailDocs] = useState<Array<{ documentId: string; originalName: string; signedUrl: string }>>([]);
-  const [replacingDocId, setReplacingDocId] = useState<string | null>(null);
+  const [replacingDoc, setReplacingDoc] = useState<{ caseId: string; docId: string } | null>(null);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -153,7 +156,11 @@ export function CustomerCasesClient({
   async function openHistory(caseId: string, forceOpen = false) {
     if (!forceOpen && detailCaseId === caseId) {
       setDetailCaseId(null);
+      setReplacingDoc(null);
       return;
+    }
+    if (detailCaseId !== caseId) {
+      setReplacingDoc(null);
     }
     const res = await fetch(`/api/v1/customer/cases/${caseId}`);
     const data = await res.json();
@@ -168,8 +175,9 @@ export function CustomerCasesClient({
   async function handleAttachDirect(caseId: string, doc: UploadedDocItem) {
     setError(null);
     setMessage(null);
-    const body = replacingDocId
-      ? { replaceDocumentId: replacingDocId, replacementDocumentId: doc.id, addDocumentIds: [] }
+    const activeReplaceDocId = replacingDoc?.caseId === caseId ? replacingDoc.docId : null;
+    const body = activeReplaceDocId
+      ? { replaceDocumentId: activeReplaceDocId, replacementDocumentId: doc.id, addDocumentIds: [] }
       : { addDocumentIds: [doc.id] };
     const res = await fetch(`/api/v1/customer/cases/${caseId}/documents`, {
       method: "POST",
@@ -181,8 +189,8 @@ export function CustomerCasesClient({
       setError(data.message ?? "ثبت فایل ناموفق بود.");
       return;
     }
-    setMessage(replacingDocId ? "فایل جایگزین شد." : "فایل جدید به پرونده ضمیمه شد.");
-    setReplacingDocId(null);
+    setMessage(activeReplaceDocId ? "فایل جایگزین شد." : "فایل جدید به پرونده ضمیمه شد.");
+    setReplacingDoc(null);
     await openHistory(caseId, true);
   }
 
@@ -205,8 +213,11 @@ export function CustomerCasesClient({
   }
 
   async function startEdit(c: CustomerCaseRow, mode: "RESUBMIT" | "VERSION") {
+    const reqSeq = ++editFetchSeq.current;
     setEditCaseId(c.id);
     setEditMode(mode);
+    setEditLoading(true);
+    setEditLoadError(null);
     setEditTitle(c.title);
     setEditArea(c.areaSqm != null ? String(c.areaSqm) : "");
     setEditPrice(c.priceTotalToman != null ? String(c.priceTotalToman) : "");
@@ -216,18 +227,35 @@ export function CustomerCasesClient({
     setEditDeed("");
     setEditSummary("");
     setEditDocs([]);
-    // Hydrate deedStatus from case detail
-    const res = await fetch(`/api/v1/customer/cases/${c.id}`);
-    const data = await res.json();
-    if (data.ok && data.case) {
-      if (data.case.deedStatus) setEditDeed(data.case.deedStatus);
-      if (data.case.areaSqm != null) setEditArea(String(data.case.areaSqm));
-      if (data.case.depositToman != null) setEditDeposit(String(data.case.depositToman));
-      if (data.case.monthlyRentToman != null) setEditRent(String(data.case.monthlyRentToman));
+    try {
+      // Hydrate deedStatus and latest values before enabling submission
+      const res = await fetch(`/api/v1/customer/cases/${c.id}`);
+      const data = await res.json();
+      if (editFetchSeq.current !== reqSeq) return;
+      if (!res.ok || !data.ok || !data.case) {
+        setEditLoadError("بارگذاری اطلاعات پرونده ناموفق بود؛ لطفاً دوباره تلاش کنید.");
+        return;
+      }
+      setEditTitle(data.case.title ?? c.title);
+      setEditDeed(data.case.deedStatus ?? "");
+      setEditArea(data.case.areaSqm != null ? String(data.case.areaSqm) : "");
+      setEditPrice(data.case.priceTotalToman != null ? String(data.case.priceTotalToman) : "");
+      setEditDeposit(data.case.depositToman != null ? String(data.case.depositToman) : "");
+      setEditRent(data.case.monthlyRentToman != null ? String(data.case.monthlyRentToman) : "");
+      setEditDesc(data.case.description ?? "");
+    } catch {
+      if (editFetchSeq.current === reqSeq) {
+        setEditLoadError("خطا در دریافت اطلاعات پرونده؛ لطفاً دوباره تلاش کنید.");
+      }
+    } finally {
+      if (editFetchSeq.current === reqSeq) {
+        setEditLoading(false);
+      }
     }
   }
 
   async function submitEdit(caseId: string) {
+    if (editLoading || editLoadError) return;
     setError(null);
     setMessage(null);
     const url =
@@ -543,6 +571,24 @@ export function CustomerCasesClient({
                     ? "اصلاح اطلاعات و ارسال مجدد به دفتر"
                     : "ایجاد نسخه ویرایشی جدید (نسخه تأییدشده قبلی تا بررسی دفتر تغییر نمی‌کند)"}
                 </p>
+                {editLoading ? (
+                  <p className="rounded-lg bg-surface px-3 py-2 text-ink-muted">
+                    در حال بارگذاری اطلاعات کامل پرونده (از جمله وضعیت سند)...
+                  </p>
+                ) : null}
+                {editLoadError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft px-3 py-2 text-danger">
+                    <span>{editLoadError}</span>
+                    <button
+                      type="button"
+                      onClick={() => startEdit(c, editMode)}
+                      className="rounded border border-danger/40 px-2.5 py-1 font-medium hover:bg-surface"
+                    >
+                      تلاش مجدد
+                    </button>
+                  </div>
+                ) : null}
+                <fieldset disabled={editLoading || Boolean(editLoadError)} className="space-y-3 disabled:opacity-60">
                 <div className="grid gap-2 sm:grid-cols-3">
                   <input
                     value={editTitle}
@@ -604,17 +650,24 @@ export function CustomerCasesClient({
                   onRemove={(id) => setEditDocs((prev) => prev.filter((d) => d.id !== id))}
                   label="افزودن فایل/مدرک جدید (اختیاری)"
                 />
+                </fieldset>
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={editLoading || Boolean(editLoadError)}
                     onClick={() => submitEdit(c.id)}
-                    className="rounded-lg bg-brand px-4 py-1.5 font-semibold text-white"
+                    className="rounded-lg bg-brand px-4 py-1.5 font-semibold text-white disabled:opacity-50"
                   >
                     {editMode === "RESUBMIT" ? "ارسال مجدد پرونده" : "ثبت نسخه در انتظار بررسی"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditCaseId(null)}
+                    onClick={() => {
+                      editFetchSeq.current += 1;
+                      setEditCaseId(null);
+                      setEditLoading(false);
+                      setEditLoadError(null);
+                    }}
                     className="rounded-lg border border-border px-3 py-1.5 text-ink-muted"
                   >
                     انصراف
@@ -654,10 +707,18 @@ export function CustomerCasesClient({
                           </a>
                           <button
                             type="button"
-                            onClick={() => setReplacingDocId(replacingDocId === d.documentId ? null : d.documentId)}
+                            onClick={() =>
+                              setReplacingDoc(
+                                replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
+                                  ? null
+                                  : { caseId: c.id, docId: d.documentId }
+                              )
+                            }
                             className="text-[11px] font-medium text-ink-muted hover:text-brand"
                           >
-                            {replacingDocId === d.documentId ? "لغو جایگزینی" : "جایگزینی فایل"}
+                            {replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
+                              ? "لغو جایگزینی"
+                              : "جایگزینی فایل"}
                           </button>
                         </li>
                       ))}
@@ -667,7 +728,11 @@ export function CustomerCasesClient({
                     <FileUploader
                       files={[]}
                       onUploaded={(doc) => handleAttachDirect(c.id, doc)}
-                      label={replacingDocId ? "انتخاب فایل جایگزین" : "افزودن تصویر یا مدرک جدید به پرونده"}
+                      label={
+                        replacingDoc?.caseId === c.id
+                          ? "انتخاب فایل جایگزین"
+                          : "افزودن تصویر یا مدرک جدید به پرونده"
+                      }
                     />
                   ) : null}
                 </div>
