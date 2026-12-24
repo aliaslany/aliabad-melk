@@ -8,6 +8,7 @@ import {
   agencySettings,
   consentRecords,
   dealTypes,
+  documents,
   fileAccessPermissions,
   publicRequestCriteria,
   publicRequestDocuments,
@@ -22,6 +23,7 @@ import { encryptSensitiveField } from "@/lib/crypto";
 import { getEnv } from "@/lib/env";
 import { HANDLING_DURATION_CODES, computeResponseDeadline } from "@/lib/timers";
 import { writeAuditLog } from "@/modules/audit/service";
+import { maybeDecrypt } from "@/modules/properties/service";
 import type { SmsProvider } from "@/modules/sms/provider";
 import { sendSystemPatternSms } from "@/modules/sms/service";
 
@@ -78,6 +80,7 @@ export const submitPublicRequestSchema = z.object({
 export const saveDraftSchema = z.object({
   kind: z.enum(["PROPERTY_FILE", "CLIENT_REQUEST"]).default("PROPERTY_FILE"),
   dealTypeId: z.string().uuid(),
+  roles: z.array(roleSelectionSchema).min(1).max(10).optional(),
   propertyTypeId: z.string().uuid(),
   selectedAgencyId: z.string().uuid().optional(),
   locationId: z.string().uuid().optional().nullable(),
@@ -111,6 +114,21 @@ function maybeEncrypt(val?: string | null): string | null {
     throw new Error("DATA_ENCRYPTION_KEY is required in production.");
   }
   return `dev-plain:${val}`;
+}
+
+const DRAFT_META_KEY = "_draftMeta";
+
+const draftMetaSchema = z.object({
+  roles: z.array(roleSelectionSchema).min(1).max(10).optional(),
+  desiredLocationIds: z.array(z.string().uuid()).optional(),
+  documentIds: z.array(z.string().uuid()).max(10).optional(),
+});
+
+function stripDraftMeta(payload?: Record<string, unknown> | null): Record<string, unknown> {
+  if (!payload) return {};
+  const copy = { ...payload };
+  delete copy[DRAFT_META_KEY];
+  return copy;
 }
 
 function makeTrackingCode(): string {
@@ -162,6 +180,33 @@ export async function saveDraftSubmission(
   const targetAgency = await resolveTargetAgency(db, parsedDraft.selectedAgencyId);
 
   return withDbContext(db, { userId: params.customerUserId, isSystemJob: true }, async (tx) => {
+    const requestedDocIds = parsedDraft.documentIds ?? [];
+    let verifiedDocIds: string[] = [];
+    if (requestedDocIds.length > 0) {
+      const ownedDocs = await tx
+        .select({ id: documents.id })
+        .from(documents)
+        .where(
+          and(
+            eq(documents.ownerUserId, params.customerUserId),
+            inArray(documents.id, requestedDocIds)
+          )
+        );
+      const ownedSet = new Set(ownedDocs.map((d) => d.id));
+      verifiedDocIds = requestedDocIds.filter((id) => ownedSet.has(id));
+    }
+
+    const draftPayloadJson = {
+      ...stripDraftMeta(parsedDraft.payload),
+      [DRAFT_META_KEY]: {
+        roles:
+          parsedDraft.roles && parsedDraft.roles.length > 0
+            ? parsedDraft.roles
+            : [{ dealTypeId: parsedDraft.dealTypeId, kind: parsedDraft.kind }],
+        desiredLocationIds: parsedDraft.desiredLocationIds ?? [],
+        documentIds: verifiedDocIds,
+      },
+    };
     if (params.draftCaseId) {
       const [existingCase] = await tx
         .select()
@@ -201,7 +246,7 @@ export async function saveDraftSubmission(
           deedStatus: parsedDraft.deedStatus ?? null,
           exactAddressEncrypted: maybeEncrypt(parsedDraft.exactAddress),
           ownerContactEncrypted: maybeEncrypt(parsedDraft.ownerContact),
-          payloadJson: parsedDraft.payload ?? {},
+          payloadJson: draftPayloadJson,
           updatedAt: now,
         })
         .where(eq(publicRequests.id, existingCase.requestId))
@@ -239,7 +284,7 @@ export async function saveDraftSubmission(
         deedStatus: parsedDraft.deedStatus ?? null,
         exactAddressEncrypted: maybeEncrypt(parsedDraft.exactAddress),
         ownerContactEncrypted: maybeEncrypt(parsedDraft.ownerContact),
-        payloadJson: parsedDraft.payload ?? {},
+        payloadJson: draftPayloadJson,
         originAgencySlug: parsedDraft.originAgencySlug ?? null,
         isDraft: true,
         selectedDuration: null,
@@ -264,6 +309,102 @@ export async function saveDraftSubmission(
       .returning();
 
     return { request: reqRow!, case: caseRow! };
+  });
+}
+
+export async function getDraftSubmission(
+  db: AppDatabase,
+  params: { customerUserId: string; draftCaseId: string }
+) {
+  return withDbContext(db, { userId: params.customerUserId }, async (tx) => {
+    const [caseRow] = await tx
+      .select()
+      .from(agencyRequestCases)
+      .where(
+        and(
+          eq(agencyRequestCases.id, params.draftCaseId),
+          eq(agencyRequestCases.customerUserId, params.customerUserId),
+          eq(agencyRequestCases.status, "DRAFT")
+        )
+      )
+      .limit(1);
+    if (!caseRow) return null;
+
+    const [reqRow] = await tx
+      .select()
+      .from(publicRequests)
+      .where(eq(publicRequests.id, caseRow.requestId))
+      .limit(1);
+    if (!reqRow) return null;
+
+    const rawPayload = (reqRow.payloadJson ?? {}) as Record<string, unknown>;
+    const parsedMeta = draftMetaSchema.safeParse(rawPayload[DRAFT_META_KEY]);
+    const savedRoles =
+      parsedMeta.success && parsedMeta.data.roles && parsedMeta.data.roles.length > 0
+        ? parsedMeta.data.roles
+        : [{ dealTypeId: reqRow.dealTypeId, kind: reqRow.kind }];
+    const savedDesiredLocationIds =
+      parsedMeta.success && parsedMeta.data.desiredLocationIds !== undefined
+        ? parsedMeta.data.desiredLocationIds
+        : reqRow.kind === "CLIENT_REQUEST" && reqRow.locationId
+        ? [reqRow.locationId]
+        : [];
+    const savedDocIds = parsedMeta.success ? parsedMeta.data.documentIds ?? [] : [];
+    let savedDocuments: Array<{
+      id: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      category: string;
+    }> = [];
+    if (savedDocIds.length > 0) {
+      const docRows = await tx
+        .select({
+          id: documents.id,
+          originalName: documents.originalName,
+          mimeType: documents.mimeType,
+          sizeBytes: documents.sizeBytes,
+          category: documents.category,
+        })
+        .from(documents)
+        .where(
+          and(
+            eq(documents.ownerUserId, params.customerUserId),
+            inArray(documents.id, savedDocIds)
+          )
+        );
+      const docById = new Map(docRows.map((d) => [d.id, d]));
+      savedDocuments = savedDocIds
+        .map((id) => docById.get(id))
+        .filter((d): d is NonNullable<typeof d> => Boolean(d));
+    }
+
+    return {
+      draftCaseId: caseRow.id,
+      agencyId: caseRow.agencyId,
+      kind: reqRow.kind,
+      dealTypeId: reqRow.dealTypeId,
+      roles: savedRoles,
+      propertyTypeId: reqRow.propertyTypeId,
+      locationId: reqRow.locationId,
+      desiredLocationIds: savedDesiredLocationIds,
+      documents: savedDocuments,
+      pendingLocationRequestId: reqRow.pendingLocationRequestId,
+      manualLocationName: reqRow.manualLocationName,
+      latitude: reqRow.latitude,
+      longitude: reqRow.longitude,
+      addressNote: reqRow.addressNote,
+      title: reqRow.title === "پیش‌نویس بدون عنوان" ? "" : reqRow.title,
+      description: reqRow.description ?? "",
+      areaSqm: reqRow.areaSqm,
+      priceTotalToman: reqRow.priceTotalToman,
+      depositToman: reqRow.depositToman,
+      monthlyRentToman: reqRow.monthlyRentToman,
+      deedStatus: reqRow.deedStatus ?? "",
+      exactAddress: maybeDecrypt(reqRow.exactAddressEncrypted) ?? "",
+      ownerContact: maybeDecrypt(reqRow.ownerContactEncrypted) ?? "",
+      payload: stripDraftMeta(rawPayload),
+    };
   });
 }
 
@@ -376,6 +517,7 @@ export async function submitPublicRequest(
 
         const roleCode = dt?.code ?? null;
         const docIds = params.input.documentIds ?? [];
+        const cleanSubmitPayload = stripDraftMeta(params.input.payload);
         const snapshot = {
           title: params.input.title,
           description: params.input.description ?? null,
@@ -387,7 +529,7 @@ export async function submitPublicRequest(
           latitude: params.input.latitude ?? null,
           longitude: params.input.longitude ?? null,
           addressNote: params.input.addressNote ?? null,
-          payload: params.input.payload ?? {},
+          payload: cleanSubmitPayload,
         };
 
         let reqRow: typeof publicRequests.$inferSelect;
@@ -417,7 +559,7 @@ export async function submitPublicRequest(
               deedStatus: params.input.deedStatus ?? null,
               exactAddressEncrypted: maybeEncrypt(params.input.exactAddress),
               ownerContactEncrypted: maybeEncrypt(params.input.ownerContact),
-              payloadJson: params.input.payload ?? {},
+              payloadJson: cleanSubmitPayload,
               originAgencySlug: params.input.originAgencySlug ?? null,
               isDraft: false,
               submittedAt: now,
@@ -470,7 +612,7 @@ export async function submitPublicRequest(
               deedStatus: params.input.deedStatus ?? null,
               exactAddressEncrypted: maybeEncrypt(params.input.exactAddress),
               ownerContactEncrypted: maybeEncrypt(params.input.ownerContact),
-              payloadJson: params.input.payload ?? {},
+              payloadJson: cleanSubmitPayload,
               originAgencySlug: params.input.originAgencySlug ?? null,
               isDraft: false,
               submittedAt: now,

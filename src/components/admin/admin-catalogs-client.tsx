@@ -63,6 +63,10 @@ export function AdminCatalogsClient({
   const [locName, setLocName] = useState("");
   const [locAliases, setLocAliases] = useState("");
   const [locKind, setLocKind] = useState("NEIGHBORHOOD");
+  const [editingLocId, setEditingLocId] = useState<string | null>(null);
+  const [editLocAliases, setEditLocAliases] = useState("");
+  const [editLocLat, setEditLocLat] = useState("");
+  const [editLocLng, setEditLocLng] = useState("");
   const [rejectNoteById, setRejectNoteById] = useState<Record<string, string>>({});
 
   // Form schema rule creator
@@ -113,6 +117,38 @@ export function AdminCatalogsClient({
       setLocations((prev) => prev.map((l) => (l.id === id ? data.item : l)));
       setFeedback("وضعیت مکان به‌روزرسانی شد (سوابق پرونده‌های قبلی محفوظ است).");
     }
+  }
+
+  async function saveLocationMeta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingLocId) return;
+    setError(null);
+    setFeedback(null);
+    const aliases = editLocAliases
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const res = await fetch("/api/v1/admin/catalogs", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "location",
+        data: {
+          id: editingLocId,
+          aliases,
+          ...(editLocLat ? { latitude: Number(editLocLat) } : {}),
+          ...(editLocLng ? { longitude: Number(editLocLng) } : {}),
+        },
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setError(data.message ?? "ویرایش مکان ناموفق بود.");
+      return;
+    }
+    setLocations((prev) => prev.map((l) => (l.id === editingLocId ? data.item : l)));
+    setEditingLocId(null);
+    setFeedback("نام‌های محلی و مختصات مکان ذخیره شد.");
   }
 
   async function addPropertyType(e: React.FormEvent) {
@@ -275,16 +311,70 @@ export function AdminCatalogsClient({
         <h3 className="text-base font-bold text-ink">مناطق جغرافیایی ({locations.length})</h3>
         <div className="flex flex-wrap gap-2">
           {locations.map((loc) => (
-            <button
-              key={loc.id}
-              type="button"
-              onClick={() => toggleLocationActive(loc.id, !loc.isActive)}
-              title="کلیک برای فعال/غیرفعال‌سازی (بدون حذف سوابق قبلی)"
-            >
-              <Badge variant={loc.isActive ? "brand" : "danger"}>{loc.nameFa}</Badge>
-            </button>
+            <div key={loc.id} className="flex items-center gap-1 rounded-full border border-border bg-canvas px-2 py-0.5">
+              <button
+                type="button"
+                onClick={() => toggleLocationActive(loc.id, !loc.isActive)}
+                title="کلیک برای فعال/غیرفعال‌سازی (بدون حذف سوابق قبلی)"
+              >
+                <Badge variant={loc.isActive ? "brand" : "danger"}>{loc.nameFa}</Badge>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLocId(loc.id);
+                  setEditLocAliases((loc.aliasesJson ?? []).join(", "));
+                  setEditLocLat("");
+                  setEditLocLng("");
+                }}
+                className="text-[10px] text-ink-muted hover:text-brand"
+                title="ویرایش نام‌های محلی و مختصات"
+              >
+                ویرایش
+              </button>
+            </div>
           ))}
         </div>
+        {editingLocId ? (
+          <form onSubmit={saveLocationMeta} className="grid gap-2 rounded-xl bg-canvas p-3 sm:grid-cols-5">
+            <input
+              value={editLocAliases}
+              onChange={(e) => setEditLocAliases(e.target.value)}
+              placeholder="نام‌های محلی / جایگزین (با کاما)"
+              className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs sm:col-span-2"
+            />
+            <input
+              type="number"
+              step="any"
+              dir="ltr"
+              value={editLocLat}
+              onChange={(e) => setEditLocLat(e.target.value)}
+              placeholder="Latitude"
+              className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs"
+            />
+            <input
+              type="number"
+              step="any"
+              dir="ltr"
+              value={editLocLng}
+              onChange={(e) => setEditLocLng(e.target.value)}
+              placeholder="Longitude"
+              className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs"
+            />
+            <div className="flex gap-1">
+              <button type="submit" className="flex-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white">
+                ذخیره
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingLocId(null)}
+                className="rounded-lg border border-border px-2.5 py-1.5 text-xs text-ink-muted"
+              >
+                لغو
+              </button>
+            </div>
+          </form>
+        ) : null}
         <form onSubmit={addLocation} className="grid gap-2 border-t border-border pt-4 sm:grid-cols-5">
           <input
             required

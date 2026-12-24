@@ -1,9 +1,15 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { formatJalaliDateTime } from "@/lib/timers";
+
+const MapPinPicker = dynamic(
+  () => import("@/components/forms/map-pin-picker").then((m) => m.MapPinPicker),
+  { ssr: false, loading: () => <div className="h-48 rounded-xl bg-surface-muted animate-pulse" /> }
+);
 
 type PendingVersion = {
   id: string;
@@ -29,6 +35,22 @@ type CaseRow = {
   longitude?: number | null;
   manualLocationName?: string | null;
   pendingVersion?: PendingVersion | null;
+};
+
+type CaseDetailData = {
+  case: {
+    areaSqm?: number | null;
+    deedStatus?: string | null;
+    depositToman?: number | null;
+    monthlyRentToman?: number | null;
+    addressNote?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    payloadJson?: Record<string, unknown> | null;
+  };
+  documents: Array<{ documentId: string; originalName: string; signedUrl: string }>;
+  reviewActions: Array<{ id: string; actionType: string; reason: string | null; actorRole: string | null; createdAt: string }>;
+  interactions: Array<{ id: string; type: string; summary: string; outcome: string | null; createdAt: string }>;
 };
 
 type MemberOpt = { memberId: string; fullName: string | null; role: string; isActive: boolean };
@@ -58,11 +80,25 @@ export function AgencyInboxClient({
   rejectionReasonMode: "optional" | "required" | "disabled";
 }) {
   const [cases, setCases] = useState(initialCases);
-  const [filter, setFilter] = useState<"ALL" | "PENDING" | "VERSIONS" | "ACTIVE" | "FOLLOWUP">("ALL");
+  const [filter, setFilter] = useState<"ALL" | "PENDING" | "VERSIONS" | "ACTIVE" | "FOLLOWUP" | "ARCHIVED">("ALL");
   const [actionMode, setActionMode] = useState<{ id: string; kind: "REJECT" | "REQUEST_REVISION" } | null>(null);
   const [reasonText, setReasonText] = useState("");
   const [verRejectReasonByVer, setVerRejectReasonByVer] = useState<Record<string, string>>({});
   const [assignMemberByCase, setAssignMemberByCase] = useState<Record<string, string>>({});
+
+  // Full case detail drawer (Map pin, payload specs, signed docs, reviewActions)
+  const [expandedCaseId, setExpandedCaseId] = useState<string | null>(null);
+  const [detailData, setDetailData] = useState<CaseDetailData | null>(null);
+
+  // Inline manager follow-up logger (`باقی ماندن نزد مدیر دفتر` + `نیاز به اقدام بعدی؟`)
+  const [followUpCaseId, setFollowUpCaseId] = useState<string | null>(null);
+  const [actType, setActType] = useState<"CALL" | "NEGOTIATION" | "INTERNAL_NOTE" | "MESSAGE">("CALL");
+  const [actSummary, setActSummary] = useState("");
+  const [actOutcome, setActOutcome] = useState("");
+  const [actVisible, setActVisible] = useState(true);
+  const [actNeedsNext, setActNeedsNext] = useState(false);
+  const [actNextDate, setActNextDate] = useState("");
+
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,6 +108,19 @@ export function AgencyInboxClient({
     const res = await fetch("/api/v1/agency/inbox");
     const data = await res.json();
     if (data.ok) setCases(data.cases);
+  }
+
+  async function toggleDetail(caseId: string, forceOpen = false) {
+    if (!forceOpen && expandedCaseId === caseId) {
+      setExpandedCaseId(null);
+      return;
+    }
+    const res = await fetch(`/api/v1/agency/cases/${caseId}`);
+    const data = await res.json();
+    if (data.ok) {
+      setExpandedCaseId(caseId);
+      setDetailData(data);
+    }
   }
 
   async function respond(caseId: string, decision: "ACCEPT" | "REJECT" | "REQUEST_REVISION") {
@@ -144,7 +193,44 @@ export function AgencyInboxClient({
       setError(data.message ?? "ارجاع پرونده ناموفق بود.");
       return;
     }
-    setMessage("پرونده با موفقیت ارجاع و در تاریخچه مسئولیت ثبت شد.");
+    setMessage("مسئولیت پرونده با موفقیت ثبت شد.");
+  }
+
+  async function logManagerFollowUp(caseId: string) {
+    setError(null);
+    setMessage(null);
+    const res = await fetch("/api/v1/activities", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "interaction",
+        data: {
+          caseId,
+          type: actType,
+          summary: actSummary,
+          outcome: actOutcome || null,
+          isVisibleToCustomer: actType === "INTERNAL_NOTE" ? false : actVisible,
+          requiresNextAction: actNeedsNext,
+          nextFollowUpAt: actNeedsNext && actNextDate ? new Date(actNextDate).toISOString() : null,
+        },
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setError(data.message ?? "ثبت پیگیری ناموفق بود.");
+      return;
+    }
+    setMessage(
+      actNeedsNext
+        ? "اقدام ثبت شد و پرونده در صف پیگیری باقی ماند."
+        : "اقدام ثبت شد (در انتظار نتیجه معامله یا پایان مدت)."
+    );
+    setActSummary("");
+    setActOutcome("");
+    setActNeedsNext(false);
+    setActNextDate("");
+    await refresh();
+    if (expandedCaseId === caseId) await toggleDetail(caseId, true);
   }
 
   async function closeDeal(caseId: string) {
@@ -160,24 +246,43 @@ export function AgencyInboxClient({
     await refresh();
   }
 
+  async function archiveCase(caseId: string) {
+    setError(null);
+    setMessage(null);
+    const res = await fetch(`/api/v1/agency/cases/${caseId}/archive`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "بایگانی از پنل مدیر دفتر" }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setError(data.message ?? "بایگانی ناموفق بود.");
+      return;
+    }
+    setMessage("پرونده بایگانی شد و تاریخچه آن محفوظ است.");
+    await refresh();
+  }
+
   const filtered = cases.filter((c) => {
     if (c.status === "DRAFT") return false;
     if (filter === "PENDING") return c.status === "PENDING_OFFICE_RESPONSE";
     if (filter === "VERSIONS") return Boolean(c.pendingVersion);
     if (filter === "ACTIVE") return c.status === "ACTIVE_HANDLING" || c.status === "APPROVED";
     if (filter === "FOLLOWUP") return Boolean(c.requiresNextAction);
-    return true;
+    if (filter === "ARCHIVED") return c.status === "ARCHIVED";
+    return c.status !== "ARCHIVED";
   });
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-1.5 text-xs">
         {[
-          { k: "ALL", label: "همه" },
+          { k: "ALL", label: "جاری" },
           { k: "PENDING", label: "در انتظار بررسی" },
           { k: "VERSIONS", label: "ویرایش نسخه در انتظار" },
           { k: "ACTIVE", label: "در حال پیگیری" },
           { k: "FOLLOWUP", label: "نیاز به اقدام بعدی" },
+          { k: "ARCHIVED", label: "بایگانی" },
         ].map((t) => (
           <button
             key={t.k}
@@ -233,12 +338,6 @@ export function AgencyInboxClient({
             ) : null}
           </div>
 
-          {c.latitude != null && c.longitude != null ? (
-            <p className="text-[11px] text-ink-muted tabular-nums" dir="ltr">
-              Pin: {c.latitude.toFixed(5)}, {c.longitude.toFixed(5)}
-            </p>
-          ) : null}
-
           {/* Pending Version Review (Flowchart 2) */}
           {c.pendingVersion ? (
             <div className="space-y-2 rounded-xl border border-warning/40 bg-warning-soft/30 p-3 text-xs">
@@ -293,9 +392,17 @@ export function AgencyInboxClient({
             </div>
           ) : null}
 
-          {c.status === "PENDING_OFFICE_RESPONSE" ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => toggleDetail(c.id)}
+              className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink hover:border-brand"
+            >
+              {expandedCaseId === c.id ? "بستن جزئیات" : "بررسی کامل، نقشه و مدارک"}
+            </button>
+
+            {c.status === "PENDING_OFFICE_RESPONSE" ? (
+              <>
                 <button
                   type="button"
                   onClick={() => respond(c.id, "ACCEPT")}
@@ -324,69 +431,228 @@ export function AgencyInboxClient({
                 >
                   رد رسمی
                 </button>
-              </div>
-              {actionMode && actionMode.id === c.id ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-xl bg-canvas p-3">
-                  <input
-                    value={reasonText}
-                    onChange={(e) => setReasonText(e.target.value)}
-                    placeholder={
-                      actionMode.kind === "REQUEST_REVISION"
-                        ? "موارد نیازمند اصلاح را دقیق بنویسید (الزامی)"
-                        : rejectionReasonMode === "required"
-                        ? "دلیل رد درخواست (الزامی)"
-                        : "دلیل رد درخواست (اختیاری)"
-                    }
-                    className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs"
-                  />
+              </>
+            ) : null}
+
+            {["ACTIVE_HANDLING", "APPROVED"].includes(c.status) && !c.operationalAccessRevokedAt ? (
+              <>
+                {activeMembers.length > 0 ? (
+                  <>
+                    <select
+                      value={assignMemberByCase[c.id] ?? activeMembers[0]?.memberId ?? ""}
+                      onChange={(e) =>
+                        setAssignMemberByCase((prev) => ({ ...prev, [c.id]: e.target.value }))
+                      }
+                      className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+                    >
+                      {activeMembers.map((m) => (
+                        <option key={m.memberId} value={m.memberId}>
+                          {m.fullName ?? "کاربر"} ({m.role === "AGENCY_MANAGER" ? "باقی ماندن نزد مدیر" : "ارجاع به مشاور"})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => assign(c.id)}
+                      className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand-soft"
+                    >
+                      تخصیص / نگهداری
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setFollowUpCaseId(followUpCaseId === c.id ? null : c.id)}
+                  className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand-soft"
+                >
+                  ثبت تماس / پیگیری مدیر
+                </button>
+                {c.status === "ACTIVE_HANDLING" ? (
                   <button
                     type="button"
-                    onClick={() => respond(c.id, actionMode.kind)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white ${
-                      actionMode.kind === "REQUEST_REVISION" ? "bg-warning" : "bg-danger"
-                    }`}
+                    onClick={() => closeDeal(c.id)}
+                    className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
                   >
-                    {actionMode.kind === "REQUEST_REVISION" ? "ارسال درخواست اصلاح" : "تأیید رد"}
+                    ثبت معامله موفق
                   </button>
-                </div>
-              ) : null}
+                ) : null}
+              </>
+            ) : null}
+
+            {!["ARCHIVED", "PENDING_OFFICE_RESPONSE"].includes(c.status) ? (
+              <button
+                type="button"
+                onClick={() => archiveCase(c.id)}
+                className="rounded-lg border border-border px-3 py-1.5 text-xs text-ink-muted hover:text-danger"
+              >
+                بایگانی
+              </button>
+            ) : null}
+          </div>
+
+          {actionMode && actionMode.id === c.id ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-canvas p-3">
+              <input
+                value={reasonText}
+                onChange={(e) => setReasonText(e.target.value)}
+                placeholder={
+                  actionMode.kind === "REQUEST_REVISION"
+                    ? "موارد نیازمند اصلاح را دقیق بنویسید (الزامی)"
+                    : rejectionReasonMode === "required"
+                    ? "دلیل رد درخواست (الزامی)"
+                    : "دلیل رد درخواست (اختیاری)"
+                }
+                className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => respond(c.id, actionMode.kind)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white ${
+                  actionMode.kind === "REQUEST_REVISION" ? "bg-warning" : "bg-danger"
+                }`}
+              >
+                {actionMode.kind === "REQUEST_REVISION" ? "ارسال درخواست اصلاح" : "تأیید رد"}
+              </button>
             </div>
           ) : null}
 
-          {["ACTIVE_HANDLING", "APPROVED"].includes(c.status) && !c.operationalAccessRevokedAt ? (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              {activeMembers.length > 0 ? (
-                <>
-                  <select
-                    value={assignMemberByCase[c.id] ?? activeMembers[0]?.memberId ?? ""}
-                    onChange={(e) =>
-                      setAssignMemberByCase((prev) => ({ ...prev, [c.id]: e.target.value }))
-                    }
-                    className="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
-                  >
-                    {activeMembers.map((m) => (
-                      <option key={m.memberId} value={m.memberId}>
-                        {m.fullName ?? "کاربر"} ({m.role === "AGENCY_MANAGER" ? "باقی ماندن نزد مدیر" : "ارجاع به مشاور"})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => assign(c.id)}
-                    className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand-soft"
-                  >
-                    تخصیص / نگهداری مسئولیت
-                  </button>
-                </>
-              ) : null}
-              {c.status === "ACTIVE_HANDLING" ? (
+          {/* Inline Manager Follow-Up Logger (Flowchart 1: باقی ماندن نزد مدیر دفتر -> پیگیری پرونده) */}
+          {followUpCaseId === c.id ? (
+            <div className="space-y-3 rounded-xl border border-border bg-canvas p-4 text-xs">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <select
+                  value={actType}
+                  onChange={(e) => setActType(e.target.value as typeof actType)}
+                  className="rounded-lg border border-border bg-surface px-2.5 py-1.5"
+                >
+                  <option value="CALL">تماس</option>
+                  <option value="NEGOTIATION">مذاکره</option>
+                  <option value="MESSAGE">پیام</option>
+                  <option value="INTERNAL_NOTE">یادداشت داخلی (محرمانه)</option>
+                </select>
+                <input
+                  value={actSummary}
+                  onChange={(e) => setActSummary(e.target.value)}
+                  placeholder="خلاصه اقدام"
+                  className="rounded-lg border border-border bg-surface px-3 py-1.5 sm:col-span-2"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={actOutcome}
+                  onChange={(e) => setActOutcome(e.target.value)}
+                  placeholder="نتیجه (اختیاری)"
+                  className="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5"
+                />
+                {actType !== "INTERNAL_NOTE" ? (
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={actVisible}
+                      onChange={(e) => setActVisible(e.target.checked)}
+                    />
+                    قابل مشاهده برای مشتری
+                  </label>
+                ) : null}
+                <label className="flex items-center gap-1.5 font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={actNeedsNext}
+                    onChange={(e) => setActNeedsNext(e.target.checked)}
+                  />
+                  نیاز به اقدام بعدی؟
+                </label>
+                {actNeedsNext ? (
+                  <input
+                    type="datetime-local"
+                    value={actNextDate}
+                    onChange={(e) => setActNextDate(e.target.value)}
+                    className="rounded-lg border border-border bg-surface px-2.5 py-1.5"
+                  />
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => closeDeal(c.id)}
-                  className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+                  disabled={actSummary.trim().length < 2}
+                  onClick={() => logManagerFollowUp(c.id)}
+                  className="rounded-lg bg-brand px-4 py-1.5 font-semibold text-white disabled:opacity-50"
                 >
-                  ثبت معامله موفق
+                  ثبت اقدام
                 </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Full Read-Only Inspection Drawer (MapPinPicker, payload, docs, reviewActions, interactions) */}
+          {expandedCaseId === c.id && detailData ? (
+            <div className="space-y-3 rounded-xl border border-border bg-canvas p-4 text-xs">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <p><strong>متراژ:</strong> {detailData.case.areaSqm ?? "—"}</p>
+                <p><strong>سند:</strong> {detailData.case.deedStatus ?? "—"}</p>
+                <p><strong>ودیعه/اجاره:</strong> {detailData.case.depositToman?.toLocaleString("fa-IR") ?? "—"} / {detailData.case.monthlyRentToman?.toLocaleString("fa-IR") ?? "—"}</p>
+                {detailData.case.addressNote ? (
+                  <p className="sm:col-span-3"><strong>نشانی تقریبی:</strong> {detailData.case.addressNote}</p>
+                ) : null}
+              </div>
+
+              {detailData.case.payloadJson && Object.keys(detailData.case.payloadJson).length > 0 ? (
+                <div className="flex flex-wrap gap-2 border-t border-border pt-2">
+                  {Object.entries(detailData.case.payloadJson).map(([k, v]) => (
+                    <Badge key={k} variant="neutral">
+                      {k}: {String(v)}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+
+              {detailData.case.latitude != null && detailData.case.longitude != null ? (
+                <MapPinPicker
+                  latitude={detailData.case.latitude}
+                  longitude={detailData.case.longitude}
+                  readOnly
+                />
+              ) : null}
+
+              {detailData.documents.length > 0 ? (
+                <div className="border-t border-border pt-2">
+                  <p className="font-bold text-ink">مدارک و تصاویر ({detailData.documents.length})</p>
+                  <ul className="mt-1 space-y-1">
+                    {detailData.documents.map((d) => (
+                      <li key={d.documentId}>
+                        <a href={d.signedUrl} target="_blank" rel="noreferrer" className="text-brand hover:underline">
+                          {d.originalName}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {detailData.interactions.length > 0 ? (
+                <div className="border-t border-border pt-2">
+                  <p className="font-bold text-ink">سوابق پیگیری و تماس ({detailData.interactions.length})</p>
+                  <ul className="mt-1 space-y-1">
+                    {detailData.interactions.map((i) => (
+                      <li key={i.id} className="rounded bg-surface px-2.5 py-1.5">
+                        <strong>{i.type}:</strong> {i.summary}
+                        {i.outcome ? ` — نتیجه: ${i.outcome}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {detailData.reviewActions.length > 0 ? (
+                <div className="border-t border-border pt-2">
+                  <p className="font-bold text-ink">تاریخچه تصمیم‌ها ({detailData.reviewActions.length})</p>
+                  <ul className="mt-1 space-y-1">
+                    {detailData.reviewActions.map((a) => (
+                      <li key={a.id} className="rounded bg-surface px-2.5 py-1.5">
+                        <strong>{a.actionType}</strong> ({a.actorRole ?? "SYSTEM"})
+                        {a.reason ? ` — ${a.reason}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ) : null}
             </div>
           ) : null}

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
+import { useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { FileUploader, type UploadedDocItem } from "@/components/forms/file-uploader";
@@ -20,15 +21,30 @@ type CustomerCaseRow = {
   customerRoleCode?: string | null;
   title: string;
   description?: string | null;
+  areaSqm?: number | null;
   priceTotalToman?: number | null;
+  depositToman?: number | null;
+  monthlyRentToman?: number | null;
   status: string;
   rejectionReason: string | null;
   revisionNote?: string | null;
   responseDeadlineAt: string | Date | null;
   handlingStartedAt: string | Date | null;
   handlingExpiresAt: string | Date | null;
+  operationalAccessRevokedAt?: string | Date | null;
   selectedDuration: string | null;
 };
+
+const DIRECT_ATTACH_ALLOWED_STATUSES = new Set([
+  "PENDING_OFFICE_RESPONSE",
+  "NEEDS_REVISION",
+  "APPROVED",
+  "ACTIVE_HANDLING",
+]);
+
+function canEditAttachments(c: CustomerCaseRow): boolean {
+  return !c.operationalAccessRevokedAt && DIRECT_ATTACH_ALLOWED_STATUSES.has(c.status);
+}
 
 type AgencyOpt = { id: string; nameFa: string };
 
@@ -39,6 +55,16 @@ type VersionItem = {
   isCurrent: boolean;
   changeSummary: string | null;
   reviewNote: string | null;
+  createdAt: string;
+};
+
+type ReviewActionItem = {
+  id: string;
+  actionType: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  reason: string | null;
+  actorRole: string | null;
   createdAt: string;
 };
 
@@ -62,6 +88,20 @@ const VERSION_STATUS_FA: Record<string, string> = {
   PENDING_REVIEW: "در انتظار بررسی دفتر",
   APPROVED: "تأییدشده",
   REJECTED: "ردشده",
+};
+
+const ACTION_FA: Record<string, string> = {
+  SUBMIT: "ثبت نهایی",
+  ACCEPT: "تأیید دفتر",
+  REJECT: "رد دفتر",
+  REQUEST_REVISION: "درخواست اصلاح",
+  RESUBMIT: "ارسال مجدد اصلاحات",
+  VERSION_SUBMITTED: "ثبت نسخه ویرایشی",
+  APPROVE_VERSION: "تأیید نسخه جدید",
+  REJECT_VERSION: "رد نسخه جدید",
+  SET_DURATION: "تعیین مدت رسیدگی",
+  ARCHIVE: "بایگانی نرم",
+  SLA_EXPIRED: "انقضای مهلت ۲۴ ساعته",
 };
 
 const TRANSFER_SECTION_OPTIONS = [
@@ -91,22 +131,30 @@ export function CustomerCasesClient({
   );
   const [consentChecked, setConsentChecked] = useState(false);
 
-  // Duration pick for APPROVED cases
   const [durationPickByCase, setDurationPickByCase] = useState<Record<string, HandlingDurationCode>>({});
 
-  // Revision / Version Edit drawer
+  // Full editable fields for RESUBMIT / VERSION modes
   const [editCaseId, setEditCaseId] = useState<string | null>(null);
   const [editMode, setEditMode] = useState<"RESUBMIT" | "VERSION">("VERSION");
   const [editTitle, setEditTitle] = useState("");
+  const [editArea, setEditArea] = useState("");
+  const [editDeed, setEditDeed] = useState("");
   const [editPrice, setEditPrice] = useState("");
+  const [editDeposit, setEditDeposit] = useState("");
+  const [editRent, setEditRent] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editSummary, setEditSummary] = useState("");
   const [editDocs, setEditDocs] = useState<UploadedDocItem[]>([]);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editLoadError, setEditLoadError] = useState<string | null>(null);
+  const editFetchSeq = useRef(0);
 
-  // Version & history inspector
+  // Version, docs & review history drawer
   const [detailCaseId, setDetailCaseId] = useState<string | null>(null);
   const [detailVersions, setDetailVersions] = useState<VersionItem[]>([]);
+  const [detailActions, setDetailActions] = useState<ReviewActionItem[]>([]);
   const [detailDocs, setDetailDocs] = useState<Array<{ documentId: string; originalName: string; signedUrl: string }>>([]);
+  const [replacingDoc, setReplacingDoc] = useState<{ caseId: string; docId: string } | null>(null);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -117,18 +165,45 @@ export function CustomerCasesClient({
     if (data.ok) setCases(data.cases);
   }
 
-  async function openHistory(caseId: string) {
-    if (detailCaseId === caseId) {
+  async function openHistory(caseId: string, forceOpen = false) {
+    if (!forceOpen && detailCaseId === caseId) {
       setDetailCaseId(null);
+      setReplacingDoc(null);
       return;
+    }
+    if (detailCaseId !== caseId) {
+      setReplacingDoc(null);
     }
     const res = await fetch(`/api/v1/customer/cases/${caseId}`);
     const data = await res.json();
     if (data.ok) {
       setDetailCaseId(caseId);
       setDetailVersions(data.versions ?? []);
+      setDetailActions(data.reviewActions ?? []);
       setDetailDocs(data.documents ?? []);
     }
+  }
+
+  async function handleAttachDirect(caseId: string, doc: UploadedDocItem) {
+    setError(null);
+    setMessage(null);
+    const activeReplaceDocId = replacingDoc?.caseId === caseId ? replacingDoc.docId : null;
+    const body = activeReplaceDocId
+      ? { replaceDocumentId: activeReplaceDocId, replacementDocumentId: doc.id, addDocumentIds: [] }
+      : { addDocumentIds: [doc.id] };
+    const res = await fetch(`/api/v1/customer/cases/${caseId}/documents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setError(data.message ?? "ثبت فایل ناموفق بود.");
+      return;
+    }
+    setMessage(activeReplaceDocId ? "فایل جایگزین شد." : "فایل جدید به پرونده ضمیمه شد.");
+    setReplacingDoc(null);
+    await openHistory(caseId, true);
   }
 
   async function handleSetDuration(caseId: string) {
@@ -149,36 +224,74 @@ export function CustomerCasesClient({
     await refresh();
   }
 
-  function startEdit(c: CustomerCaseRow, mode: "RESUBMIT" | "VERSION") {
+  async function startEdit(c: CustomerCaseRow, mode: "RESUBMIT" | "VERSION") {
+    const reqSeq = ++editFetchSeq.current;
     setEditCaseId(c.id);
     setEditMode(mode);
+    setEditLoading(true);
+    setEditLoadError(null);
     setEditTitle(c.title);
+    setEditArea(c.areaSqm != null ? String(c.areaSqm) : "");
     setEditPrice(c.priceTotalToman != null ? String(c.priceTotalToman) : "");
+    setEditDeposit(c.depositToman != null ? String(c.depositToman) : "");
+    setEditRent(c.monthlyRentToman != null ? String(c.monthlyRentToman) : "");
     setEditDesc(c.description ?? "");
+    setEditDeed("");
     setEditSummary("");
     setEditDocs([]);
+    try {
+      // Hydrate deedStatus and latest values before enabling submission
+      const res = await fetch(`/api/v1/customer/cases/${c.id}`);
+      const data = await res.json();
+      if (editFetchSeq.current !== reqSeq) return;
+      if (!res.ok || !data.ok || !data.case) {
+        setEditLoadError("بارگذاری اطلاعات پرونده ناموفق بود؛ لطفاً دوباره تلاش کنید.");
+        return;
+      }
+      setEditTitle(data.case.title ?? c.title);
+      setEditDeed(data.case.deedStatus ?? "");
+      setEditArea(data.case.areaSqm != null ? String(data.case.areaSqm) : "");
+      setEditPrice(data.case.priceTotalToman != null ? String(data.case.priceTotalToman) : "");
+      setEditDeposit(data.case.depositToman != null ? String(data.case.depositToman) : "");
+      setEditRent(data.case.monthlyRentToman != null ? String(data.case.monthlyRentToman) : "");
+      setEditDesc(data.case.description ?? "");
+    } catch {
+      if (editFetchSeq.current === reqSeq) {
+        setEditLoadError("خطا در دریافت اطلاعات پرونده؛ لطفاً دوباره تلاش کنید.");
+      }
+    } finally {
+      if (editFetchSeq.current === reqSeq) {
+        setEditLoading(false);
+      }
+    }
   }
 
   async function submitEdit(caseId: string) {
+    if (editLoading || editLoadError) return;
     setError(null);
     setMessage(null);
     const url =
       editMode === "RESUBMIT"
         ? `/api/v1/customer/cases/${caseId}/resubmit`
         : `/api/v1/customer/cases/${caseId}/versions`;
+    const commonFields = {
+      title: editTitle,
+      areaSqm: editArea ? Number(editArea) : null,
+      deedStatus: editDeed.trim() || null,
+      priceTotalToman: editPrice ? Number(editPrice) : null,
+      depositToman: editDeposit ? Number(editDeposit) : null,
+      monthlyRentToman: editRent ? Number(editRent) : null,
+      description: editDesc || null,
+    };
     const body =
       editMode === "RESUBMIT"
         ? {
-            title: editTitle,
-            priceTotalToman: editPrice ? Number(editPrice) : null,
-            description: editDesc || null,
+            ...commonFields,
             documentIds: editDocs.map((d) => d.id),
             note: editSummary || undefined,
           }
         : {
-            title: editTitle,
-            priceTotalToman: editPrice ? Number(editPrice) : null,
-            description: editDesc || null,
+            ...commonFields,
             documentIds: editDocs.length > 0 ? editDocs.map((d) => d.id) : undefined,
             changeSummary: editSummary || "درخواست ویرایش مشتری",
           };
@@ -276,6 +389,12 @@ export function CustomerCasesClient({
             همه (با بایگانی)
           </button>
         </div>
+        <Link
+          href="/submit"
+          className="rounded-lg bg-brand px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover"
+        >
+          + ثبت فایل یا درخواست جدید
+        </Link>
       </div>
 
       {message ? (
@@ -357,7 +476,6 @@ export function CustomerCasesClient({
               </p>
             ) : null}
 
-            {/* Flowchart 2: Post-approval duration selection */}
             {c.status === "APPROVED" ? (
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-brand/30 bg-brand-soft/60 p-3 text-xs">
                 <span className="font-semibold text-brand-ink">
@@ -390,6 +508,15 @@ export function CustomerCasesClient({
             ) : null}
 
             <div className="flex flex-wrap gap-2">
+              {c.status === "DRAFT" ? (
+                <Link
+                  href={`/submit?draft=${encodeURIComponent(c.id)}`}
+                  className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  ادامه تکمیل پیش‌نویس
+                </Link>
+              ) : null}
+
               {c.status === "NEEDS_REVISION" || c.status === "REJECTED_BY_OFFICE" ? (
                 <button
                   type="button"
@@ -435,7 +562,7 @@ export function CustomerCasesClient({
                 onClick={() => openHistory(c.id)}
                 className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink"
               >
-                نسخه‌ها و مدارک
+                نسخه‌ها، مدارک و تاریخچه
               </button>
 
               {canArchive ? (
@@ -456,7 +583,25 @@ export function CustomerCasesClient({
                     ? "اصلاح اطلاعات و ارسال مجدد به دفتر"
                     : "ایجاد نسخه ویرایشی جدید (نسخه تأییدشده قبلی تا بررسی دفتر تغییر نمی‌کند)"}
                 </p>
-                <div className="grid gap-2 sm:grid-cols-2">
+                {editLoading ? (
+                  <p className="rounded-lg bg-surface px-3 py-2 text-ink-muted">
+                    در حال بارگذاری اطلاعات کامل پرونده (از جمله وضعیت سند)...
+                  </p>
+                ) : null}
+                {editLoadError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft px-3 py-2 text-danger">
+                    <span>{editLoadError}</span>
+                    <button
+                      type="button"
+                      onClick={() => startEdit(c, editMode)}
+                      className="rounded border border-danger/40 px-2.5 py-1 font-medium hover:bg-surface"
+                    >
+                      تلاش مجدد
+                    </button>
+                  </div>
+                ) : null}
+                <fieldset disabled={editLoading || Boolean(editLoadError)} className="space-y-3 disabled:opacity-60">
+                <div className="grid gap-2 sm:grid-cols-3">
                   <input
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
@@ -465,9 +610,36 @@ export function CustomerCasesClient({
                   />
                   <input
                     type="number"
+                    value={editArea}
+                    onChange={(e) => setEditArea(e.target.value)}
+                    placeholder="متراژ (متر مربع)"
+                    className="rounded-lg border border-border bg-surface px-3 py-2 tabular-nums"
+                  />
+                  <input
+                    value={editDeed}
+                    onChange={(e) => setEditDeed(e.target.value)}
+                    placeholder="وضعیت سند"
+                    className="rounded-lg border border-border bg-surface px-3 py-2"
+                  />
+                  <input
+                    type="number"
                     value={editPrice}
                     onChange={(e) => setEditPrice(e.target.value)}
                     placeholder="قیمت کل (تومان)"
+                    className="rounded-lg border border-border bg-surface px-3 py-2 tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    value={editDeposit}
+                    onChange={(e) => setEditDeposit(e.target.value)}
+                    placeholder="رهن / ودیعه (تومان)"
+                    className="rounded-lg border border-border bg-surface px-3 py-2 tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    value={editRent}
+                    onChange={(e) => setEditRent(e.target.value)}
+                    placeholder="اجاره ماهانه (تومان)"
                     className="rounded-lg border border-border bg-surface px-3 py-2 tabular-nums"
                   />
                 </div>
@@ -490,17 +662,24 @@ export function CustomerCasesClient({
                   onRemove={(id) => setEditDocs((prev) => prev.filter((d) => d.id !== id))}
                   label="افزودن فایل/مدرک جدید (اختیاری)"
                 />
+                </fieldset>
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={editLoading || Boolean(editLoadError)}
                     onClick={() => submitEdit(c.id)}
-                    className="rounded-lg bg-brand px-4 py-1.5 font-semibold text-white"
+                    className="rounded-lg bg-brand px-4 py-1.5 font-semibold text-white disabled:opacity-50"
                   >
                     {editMode === "RESUBMIT" ? "ارسال مجدد پرونده" : "ثبت نسخه در انتظار بررسی"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditCaseId(null)}
+                    onClick={() => {
+                      editFetchSeq.current += 1;
+                      setEditCaseId(null);
+                      setEditLoading(false);
+                      setEditLoadError(null);
+                    }}
                     className="rounded-lg border border-border px-3 py-1.5 text-ink-muted"
                   >
                     انصراف
@@ -510,7 +689,7 @@ export function CustomerCasesClient({
             ) : null}
 
             {detailCaseId === c.id ? (
-              <div className="space-y-3 rounded-xl border border-border bg-canvas p-4 text-xs">
+              <div className="space-y-4 rounded-xl border border-border bg-canvas p-4 text-xs">
                 <div>
                   <p className="font-bold text-ink">تاریخچه نسخه‌ها ({detailVersions.length})</p>
                   <ul className="mt-1.5 space-y-1">
@@ -528,15 +707,65 @@ export function CustomerCasesClient({
                     ))}
                   </ul>
                 </div>
-                {detailDocs.length > 0 ? (
-                  <div>
-                    <p className="font-bold text-ink">مدارک و تصاویر ({detailDocs.length})</p>
-                    <ul className="mt-1 space-y-1">
+
+                <div className="space-y-2 border-t border-border pt-3">
+                  <p className="font-bold text-ink">مدارک و تصاویر ({detailDocs.length})</p>
+                  {detailDocs.length > 0 ? (
+                    <ul className="space-y-1">
                       {detailDocs.map((d) => (
-                        <li key={d.documentId}>
+                        <li key={d.documentId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-1.5">
                           <a href={d.signedUrl} target="_blank" rel="noreferrer" className="text-brand hover:underline">
                             {d.originalName}
                           </a>
+                          {canEditAttachments(c) ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReplacingDoc(
+                                  replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
+                                    ? null
+                                    : { caseId: c.id, docId: d.documentId }
+                                )
+                              }
+                              className="text-[11px] font-medium text-ink-muted hover:text-brand"
+                            >
+                              {replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
+                                ? "لغو جایگزینی"
+                                : "جایگزینی فایل"}
+                            </button>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {canEditAttachments(c) ? (
+                    <FileUploader
+                      files={[]}
+                      onUploaded={(doc) => handleAttachDirect(c.id, doc)}
+                      label={
+                        replacingDoc?.caseId === c.id
+                          ? "انتخاب فایل جایگزین"
+                          : "افزودن تصویر یا مدرک جدید به پرونده"
+                      }
+                    />
+                  ) : (
+                    <p className="text-[11px] text-ink-muted">
+                      امکان افزودن یا جایگزینی فایل برای پرونده‌های غیرفعال، منتقل‌شده یا بایگانی‌شده وجود ندارد.
+                    </p>
+                  )}
+                </div>
+
+                {detailActions.length > 0 ? (
+                  <div className="border-t border-border pt-3">
+                    <p className="font-bold text-ink">تاریخچه تصمیم‌ها و وضعیت ({detailActions.length})</p>
+                    <ul className="mt-1.5 space-y-1">
+                      {detailActions.map((a) => (
+                        <li key={a.id} className="rounded-lg bg-surface px-3 py-1.5">
+                          <span className="font-medium text-ink">{ACTION_FA[a.actionType] ?? a.actionType}</span>
+                          {a.reason ? <span className="text-ink-muted"> — {a.reason}</span> : null}
+                          <span className="mr-2 text-[11px] text-ink-muted tabular-nums">
+                            ({formatJalaliDateTime(new Date(a.createdAt), { includeTime: true })})
+                          </span>
                         </li>
                       ))}
                     </ul>

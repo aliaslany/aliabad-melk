@@ -33,6 +33,33 @@ const STEP_LABELS = [
   "۶. مدارک و بازبینی",
 ];
 
+type InitialDraft = {
+  draftCaseId: string;
+  agencyId: string;
+  kind: "PROPERTY_FILE" | "CLIENT_REQUEST";
+  dealTypeId: string;
+  roles?: Array<{ dealTypeId: string; kind?: "PROPERTY_FILE" | "CLIENT_REQUEST" }>;
+  propertyTypeId: string;
+  locationId: string | null;
+  desiredLocationIds?: string[];
+  documents?: UploadedDocItem[];
+  pendingLocationRequestId: string | null;
+  manualLocationName: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  addressNote: string | null;
+  title: string;
+  description: string;
+  areaSqm: number | null;
+  priceTotalToman: number | null;
+  depositToman: number | null;
+  monthlyRentToman: number | null;
+  deedStatus: string;
+  exactAddress?: string;
+  ownerContact?: string;
+  payload: Record<string, unknown>;
+} | null;
+
 export function IntakeWizard({
   kind,
   locations,
@@ -45,6 +72,7 @@ export function IntakeWizard({
   initialFirstName,
   initialLastName,
   maxAttachments = 10,
+  initialDraft = null,
 }: {
   kind: "PROPERTY_FILE" | "CLIENT_REQUEST";
   locations: LocationOpt[];
@@ -57,60 +85,94 @@ export function IntakeWizard({
   initialFirstName?: string | null;
   initialLastName?: string | null;
   maxAttachments?: number;
+  initialDraft?: InitialDraft;
 }) {
   const router = useRouter();
   const [profileDone, setProfileDone] = useState(!isAuthenticated || initialProfileCompleted);
   const [step, setStep] = useState(0);
 
   const defaultAgency = useMemo(() => {
+    if (initialDraft?.agencyId) return initialDraft.agencyId;
     if (preselectedSlug) {
       const found = agencies.find((a) => a.slug === preselectedSlug);
       if (found) return found.id;
     }
     return agencies.find((a) => a.isCentralDefault)?.id ?? agencies[0]?.id ?? "";
-  }, [agencies, preselectedSlug]);
+  }, [agencies, initialDraft?.agencyId, preselectedSlug]);
 
   // Step 1: Agency
   const [selectedAgencyId, setSelectedAgencyId] = useState(defaultAgency);
 
   // Step 2: Multi-role selection
   const initialRoleIds = useMemo(() => {
+    if (initialDraft?.roles && initialDraft.roles.length > 0) {
+      return initialDraft.roles.map((r) => r.dealTypeId);
+    }
+    if (initialDraft?.dealTypeId) return [initialDraft.dealTypeId];
     const matched = dealTypes.filter((d) =>
       kind === "PROPERTY_FILE"
         ? d.direction === "OFFER" || d.direction === "BOTH"
         : d.direction === "REQUEST" || d.direction === "BOTH"
     );
     return matched[0] ? [matched[0].id] : dealTypes[0] ? [dealTypes[0].id] : [];
-  }, [dealTypes, kind]);
+  }, [dealTypes, initialDraft?.dealTypeId, initialDraft?.roles, kind]);
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>(initialRoleIds);
 
   // Step 3: Property Type
-  const [propertyTypeId, setPropertyTypeId] = useState(propertyTypes[0]?.id ?? "");
+  const [propertyTypeId, setPropertyTypeId] = useState(
+    initialDraft?.propertyTypeId ?? propertyTypes[0]?.id ?? ""
+  );
 
   // Step 4: Dynamic Schema + Values
   const [fields, setFields] = useState<ResolvedFormField[]>([]);
   const [loadingSchema, setLoadingSchema] = useState(false);
-  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [values, setValues] = useState<Record<string, unknown>>(() => {
+    if (!initialDraft) return {};
+    return {
+      ...initialDraft.payload,
+      ...(initialDraft.title ? { title: initialDraft.title } : {}),
+      ...(initialDraft.description ? { description: initialDraft.description } : {}),
+      ...(initialDraft.areaSqm != null ? { areaSqm: initialDraft.areaSqm } : {}),
+      ...(initialDraft.priceTotalToman != null ? { priceTotalToman: initialDraft.priceTotalToman } : {}),
+      ...(initialDraft.depositToman != null ? { depositToman: initialDraft.depositToman } : {}),
+      ...(initialDraft.monthlyRentToman != null ? { monthlyRentToman: initialDraft.monthlyRentToman } : {}),
+      ...(initialDraft.deedStatus ? { deedStatus: initialDraft.deedStatus } : {}),
+      ...(initialDraft.exactAddress ? { exactAddress: initialDraft.exactAddress } : {}),
+      ...(initialDraft.ownerContact ? { ownerContact: initialDraft.ownerContact } : {}),
+    };
+  });
 
   // Step 5: Locations + Map Pin + Manual Location Request
   const [locQuery, setLocQuery] = useState("");
-  const [locationId, setLocationId] = useState(locations[0]?.id ?? "");
-  const [desiredLocationIds, setDesiredLocationIds] = useState<string[]>([]);
-  const [showManualLoc, setShowManualLoc] = useState(false);
-  const [manualLocName, setManualLocName] = useState("");
+  const [locationId, setLocationId] = useState(initialDraft?.locationId ?? locations[0]?.id ?? "");
+  const [desiredLocationIds, setDesiredLocationIds] = useState<string[]>(
+    initialDraft?.desiredLocationIds ?? []
+  );
+  const [showManualLoc, setShowManualLoc] = useState(
+    Boolean(initialDraft?.manualLocationName || initialDraft?.pendingLocationRequestId)
+  );
+  const [manualLocName, setManualLocName] = useState(initialDraft?.manualLocationName ?? "");
   const [manualLocKind, setManualLocKind] = useState<"NEIGHBORHOOD" | "VILLAGE" | "SUMMER_AREA" | "CITY">("NEIGHBORHOOD");
-  const [pendingLocationRequestId, setPendingLocationRequestId] = useState<string | null>(null);
-  const [manualLocSavedMsg, setManualLocSavedMsg] = useState<string | null>(null);
-  const [addressNote, setAddressNote] = useState("");
-  const [latitude, setLatitude] = useState<number | null>(null);
-  const [longitude, setLongitude] = useState<number | null>(null);
+  const [pendingLocationRequestId, setPendingLocationRequestId] = useState<string | null>(
+    initialDraft?.pendingLocationRequestId ?? null
+  );
+  const [manualLocSavedMsg, setManualLocSavedMsg] = useState<string | null>(
+    initialDraft?.pendingLocationRequestId ? "درخواست افزودن این مکان قبلاً ثبت شده است." : null
+  );
+  const [addressNote, setAddressNote] = useState(initialDraft?.addressNote ?? "");
+  const [latitude, setLatitude] = useState<number | null>(initialDraft?.latitude ?? null);
+  const [longitude, setLongitude] = useState<number | null>(initialDraft?.longitude ?? null);
   const [focusCoords, setFocusCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Step 6: Uploads + Consent + Draft
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedDocItem[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedDocItem[]>(
+    initialDraft?.documents ?? []
+  );
   const [consentAccepted, setConsentAccepted] = useState(false);
-  const [draftCaseId, setDraftCaseId] = useState<string | null>(null);
-  const [draftSavedMsg, setDraftSavedMsg] = useState<string | null>(null);
+  const [draftCaseId, setDraftCaseId] = useState<string | null>(initialDraft?.draftCaseId ?? null);
+  const [draftSavedMsg, setDraftSavedMsg] = useState<string | null>(
+    initialDraft ? "پیش‌نویس بازیابی شد؛ می‌توانید مراحل را ادامه دهید." : null
+  );
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,25 +182,59 @@ export function IntakeWizard({
   const selectedProp = propertyTypes.find((p) => p.id === propertyTypeId) ?? propertyTypes[0];
   const hasRequestRole = selectedRoleIds.some((id) => {
     const dt = dealTypes.find((d) => d.id === id);
-    return dt?.direction === "REQUEST";
+    return dt?.direction === "REQUEST" || (dt?.direction === "BOTH" && kind === "CLIENT_REQUEST");
   });
-  const isPurePropertyFile = !hasRequestRole && kind === "PROPERTY_FILE";
+  const hasPropertyRole = selectedRoleIds.some((id) => {
+    const dt = dealTypes.find((d) => d.id === id);
+    return dt?.direction === "OFFER" || (dt?.direction === "BOTH" && kind === "PROPERTY_FILE");
+  });
 
-  // Fetch 3-factor dynamic schema whenever roles/propertyType changes
+  // Fetch & merge 3-factor dynamic schemas across ALL selected roles + propertyType
   useEffect(() => {
-    if (!primaryRole || !selectedProp) return;
+    if (selectedRoleIds.length === 0 || !selectedProp) return;
     let active = true;
     setLoadingSchema(true);
-    fetch(
-      `/api/v1/forms/schema?kind=${encodeURIComponent(kind)}&dealType=${encodeURIComponent(
-        primaryRole.code
-      )}&propertyType=${encodeURIComponent(selectedProp.code)}`
+    const roleSpecs = selectedRoleIds
+      .map((id) => dealTypes.find((d) => d.id === id))
+      .filter((d): d is DealTypeOpt => Boolean(d));
+
+    Promise.all(
+      roleSpecs.map((dt) => {
+        const effKind =
+          dt.direction === "REQUEST"
+            ? "CLIENT_REQUEST"
+            : dt.direction === "OFFER"
+            ? "PROPERTY_FILE"
+            : kind;
+        return fetch(
+          `/api/v1/forms/schema?kind=${encodeURIComponent(effKind)}&dealType=${encodeURIComponent(
+            dt.code
+          )}&propertyType=${encodeURIComponent(selectedProp.code)}`
+        ).then((r) => r.json());
+      })
     )
-      .then((r) => r.json())
-      .then((d) => {
-        if (active && d.ok && Array.isArray(d.fields)) {
-          setFields(d.fields);
+      .then((responses) => {
+        if (!active) return;
+        const merged = new Map<string, ResolvedFormField>();
+        for (const d of responses) {
+          if (!d.ok || !Array.isArray(d.fields)) continue;
+          for (const f of d.fields as ResolvedFormField[]) {
+            const prev = merged.get(f.code);
+            if (!prev) {
+              merged.set(f.code, f);
+            } else {
+              merged.set(f.code, {
+                ...prev,
+                isRequired: prev.isRequired || f.isRequired,
+              });
+            }
+          }
         }
+        setFields(
+          Array.from(merged.values()).sort(
+            (a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code)
+          )
+        );
       })
       .catch(() => {})
       .finally(() => {
@@ -147,7 +243,7 @@ export function IntakeWizard({
     return () => {
       active = false;
     };
-  }, [kind, primaryRole, selectedProp]);
+  }, [dealTypes, kind, selectedProp, selectedRoleIds]);
 
   const filteredLocations = useMemo(() => {
     const q = locQuery.trim().toLowerCase();
@@ -179,6 +275,7 @@ export function IntakeWizard({
         body: JSON.stringify({
           kind,
           dealTypeId: primaryRole.id,
+          roles: payload.roles,
           propertyTypeId: selectedProp.id,
           selectedAgencyId,
           locationId: payload.locationId,
@@ -255,8 +352,8 @@ export function IntakeWizard({
         };
       }),
       propertyTypeId: selectedProp!.id,
-      locationId: showManualLoc ? null : locationId || null,
-      desiredLocationIds: !isPurePropertyFile ? desiredLocationIds : [],
+      locationId: showManualLoc ? null : hasPropertyRole ? locationId || null : null,
+      desiredLocationIds: !showManualLoc && hasRequestRole ? desiredLocationIds : [],
       pendingLocationRequestId,
       manualLocationName: showManualLoc && manualLocName.trim() ? manualLocName.trim() : null,
       latitude,
@@ -331,10 +428,13 @@ export function IntakeWizard({
       if (showManualLoc && !manualLocName.trim()) {
         return "نام مکان دستی را وارد کنید یا از فهرست انتخاب نمایید.";
       }
-      if (!showManualLoc && isPurePropertyFile && !locationId) {
+      if (showManualLoc && isAuthenticated && !pendingLocationRequestId) {
+        return "لطفاً ابتدا دکمه «ثبت درخواست افزودن مکان» را بزنید تا مکان جدید برای تأیید مدیر سامانه ثبت شود.";
+      }
+      if (!showManualLoc && hasPropertyRole && !locationId) {
         return "موقعیت ملک را انتخاب کنید.";
       }
-      if (!showManualLoc && !isPurePropertyFile && desiredLocationIds.length === 0 && !locationId) {
+      if (!showManualLoc && hasRequestRole && desiredLocationIds.length === 0) {
         return "حداقل یک محدوده مورد تقاضا انتخاب کنید.";
       }
       if (latitude == null || longitude == null) {
@@ -683,49 +783,60 @@ export function IntakeWizard({
                 placeholder="جستجو در محلات، روستاها و نام‌های محلی..."
                 className="w-full rounded-xl border border-border bg-surface px-3.5 py-2 text-sm outline-none focus:border-brand"
               />
-              {isPurePropertyFile ? (
-                <select
-                  value={locationId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setLocationId(id);
-                    const loc = locations.find((l) => l.id === id);
-                    if (loc?.latitude != null && loc.longitude != null) {
-                      setFocusCoords({ lat: loc.latitude, lng: loc.longitude });
-                    }
-                  }}
-                  className="w-full rounded-xl border border-border bg-surface px-3 py-2.5 text-sm"
-                >
-                  {filteredLocations.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.nameFa}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-xl border border-border bg-surface p-2 sm:grid-cols-2">
-                  {filteredLocations.map((l) => {
-                    const checked = desiredLocationIds.includes(l.id);
-                    return (
-                      <label key={l.id} className="flex items-center gap-2 text-xs text-ink">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            setDesiredLocationIds((prev) =>
-                              e.target.checked ? [...prev, l.id] : prev.filter((id) => id !== l.id)
-                            );
-                            if (e.target.checked && l.latitude != null && l.longitude != null) {
-                              setFocusCoords({ lat: l.latitude, lng: l.longitude });
-                            }
-                          }}
-                        />
+              {hasPropertyRole ? (
+                <div className="space-y-1">
+                  {hasRequestRole ? (
+                    <p className="text-xs font-medium text-ink">موقعیت ملک (برای جایگاه فایل ملکی)</p>
+                  ) : null}
+                  <select
+                    value={locationId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setLocationId(id);
+                      const loc = locations.find((l) => l.id === id);
+                      if (loc?.latitude != null && loc.longitude != null) {
+                        setFocusCoords({ lat: loc.latitude, lng: loc.longitude });
+                      }
+                    }}
+                    className="w-full rounded-xl border border-border bg-surface px-3 py-2.5 text-sm"
+                  >
+                    {filteredLocations.map((l) => (
+                      <option key={l.id} value={l.id}>
                         {l.nameFa}
-                      </label>
-                    );
-                  })}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              )}
+              ) : null}
+              {hasRequestRole ? (
+                <div className="space-y-1">
+                  {hasPropertyRole ? (
+                    <p className="text-xs font-medium text-ink">محدوده‌های مورد تقاضا (برای جایگاه درخواست مشتری)</p>
+                  ) : null}
+                  <div className="grid max-h-40 gap-1.5 overflow-y-auto rounded-xl border border-border bg-surface p-2 sm:grid-cols-2">
+                    {filteredLocations.map((l) => {
+                      const checked = desiredLocationIds.includes(l.id);
+                      return (
+                        <label key={l.id} className="flex items-center gap-2 text-xs text-ink">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setDesiredLocationIds((prev) =>
+                                e.target.checked ? [...prev, l.id] : prev.filter((id) => id !== l.id)
+                              );
+                              if (e.target.checked && l.latitude != null && l.longitude != null) {
+                                setFocusCoords({ lat: l.latitude, lng: l.longitude });
+                              }
+                            }}
+                          />
+                          {l.nameFa}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-3 rounded-xl border border-warning/40 bg-warning-soft/30 p-3">
@@ -824,16 +935,55 @@ export function IntakeWizard({
               <strong className="text-ink">موقعیت:</strong>{" "}
               {showManualLoc
                 ? `${manualLocName} (مکان در انتظار تأیید)`
-                : isPurePropertyFile
-                ? locations.find((l) => l.id === locationId)?.nameFa
-                : desiredLocationIds
-                    .map((id) => locations.find((l) => l.id === id)?.nameFa)
-                    .join("، ") || locations.find((l) => l.id === locationId)?.nameFa}
+                : [
+                    hasPropertyRole
+                      ? `موقعیت ملک: ${locations.find((l) => l.id === locationId)?.nameFa ?? "—"}`
+                      : null,
+                    hasRequestRole
+                      ? `محدوده‌های مورد تقاضا: ${
+                          desiredLocationIds
+                            .map((id) => locations.find((l) => l.id === id)?.nameFa)
+                            .filter(Boolean)
+                            .join("، ") || "—"
+                        }`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
             </p>
             <p dir="ltr" className="text-right tabular-nums">
               <strong className="text-ink">مختصات:</strong>{" "}
               {latitude != null && longitude != null ? `${latitude}, ${longitude}` : "ثبت نشده"}
             </p>
+            <div className="mt-2 grid gap-1.5 border-t border-border pt-2 sm:grid-cols-2">
+              {fields
+                .filter(isFieldVisibleClient)
+                .filter((f) => values[f.code] !== undefined && values[f.code] !== "")
+                .map((f) => {
+                  const raw = values[f.code];
+                  const display =
+                    f.inputType === "BOOLEAN"
+                      ? raw
+                        ? "بله"
+                        : "خیر"
+                      : f.inputType === "SELECT"
+                      ? f.options.find((o) => o.value === raw)?.labelFa ?? String(raw)
+                      : f.inputType === "MONEY_TOMAN"
+                      ? `${Number(raw).toLocaleString("fa-IR")} تومان`
+                      : `${String(raw)}${f.unitFa ? ` ${f.unitFa}` : ""}`;
+                  return (
+                    <p key={f.code}>
+                      <strong className="text-ink">{f.labelFa}:</strong> {display}
+                    </p>
+                  );
+                })}
+            </div>
+            {uploadedFiles.length > 0 ? (
+              <p>
+                <strong className="text-ink">مدارک پیوست ({uploadedFiles.length}):</strong>{" "}
+                {uploadedFiles.map((f) => f.originalName).join("، ")}
+              </p>
+            ) : null}
             <p className="text-ink-muted">
               مدت رسیدگی (۳ روز تا ۶ ماه) پس از تأیید رسمی دفتر توسط شما انتخاب می‌شود و شمارش آن
               از زمان تأیید دفتر آغاز خواهد شد.

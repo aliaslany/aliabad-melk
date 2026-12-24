@@ -4,6 +4,7 @@ import { withDbContext, type AppDatabase, type DbContext } from "@/db";
 import {
   agencies,
   agencyRequestCases,
+  agencySettings,
   assignments,
   caseTransferHistory,
   consentRecords,
@@ -1250,7 +1251,7 @@ export async function customerResubmitRevisedCase(
   const slaHours = typeof slaSetting?.valueJson === "number" ? slaSetting.valueJson : 24;
   const responseDeadlineAt = computeResponseDeadline(now, slaHours);
 
-  return withDbContext(db, { userId: params.customerUserId, isSystemJob: true }, async (tx) => {
+  const resubmitted = await withDbContext(db, { userId: params.customerUserId, isSystemJob: true }, async (tx) => {
     const [existing] = await tx
       .select()
       .from(agencyRequestCases)
@@ -1362,8 +1363,26 @@ export async function customerResubmitRevisedCase(
       ipAddress: params.ipAddress ?? null,
     });
 
-    return updated!;
+    return { updated: updated!, trackingCode: reqRow.trackingCode };
   });
+
+  // Alert agency manager that customer submitted revisions (Flowchart 1: دریافت اصلاحات -> پنل مدیر دفتر)
+  const [settings] = await db
+    .select({ notifyPhone: agencySettings.defaultResponseNotifyPhone })
+    .from(agencySettings)
+    .where(eq(agencySettings.agencyId, resubmitted.updated.agencyId))
+    .limit(1);
+  if (settings?.notifyPhone) {
+    await sendSystemPatternSms(db, {
+      eventCode: "REQUEST_SENT_TO_AGENCY",
+      to: settings.notifyPhone,
+      variables: [resubmitted.trackingCode],
+      agencyId: resubmitted.updated.agencyId,
+      dedupKey: `RESUBMIT:${resubmitted.updated.id}:${now.getTime()}`,
+    });
+  }
+
+  return resubmitted.updated;
 }
 
 /**
@@ -1440,6 +1459,13 @@ export async function customerArchiveCase(
 /**
  * Allows customer to add or replace attachments after submission (Guide PDF p. 3 & p. 7).
  */
+const DIRECT_ATTACH_ALLOWED_STATUSES = new Set([
+  "PENDING_OFFICE_RESPONSE",
+  "NEEDS_REVISION",
+  "APPROVED",
+  "ACTIVE_HANDLING",
+]);
+
 export async function customerAddOrReplaceDocuments(
   db: AppDatabase,
   params: {
@@ -1474,6 +1500,17 @@ export async function customerAddOrReplaceDocuments(
       throw err;
     }
 
+    if (
+      existing.operationalAccessRevokedAt !== null ||
+      !DIRECT_ATTACH_ALLOWED_STATUSES.has(existing.status)
+    ) {
+      const err = new Error(
+        "امکان افزودن یا جایگزینی مستقیم فایل در وضعیت فعلی این پرونده وجود ندارد."
+      ) as Error & { status?: number };
+      err.status = 409;
+      throw err;
+    }
+
     const activeDocs = await tx
       .select()
       .from(publicRequestDocuments)
@@ -1485,6 +1522,13 @@ export async function customerAddOrReplaceDocuments(
       );
 
     if (params.input.replaceDocumentId && params.input.replacementDocumentId) {
+      if (!activeDocs.some((d) => d.documentId === params.input.replaceDocumentId)) {
+        const err = new Error("فایل انتخاب‌شده برای جایگزینی متعلق به این پرونده نیست.") as Error & {
+          status?: number;
+        };
+        err.status = 400;
+        throw err;
+      }
       await tx
         .update(publicRequestDocuments)
         .set({ replacedByDocumentId: params.input.replacementDocumentId })
@@ -1552,5 +1596,182 @@ export async function customerAddOrReplaceDocuments(
     });
 
     return { ok: true };
+  });
+}
+
+
+/**
+ * Full tenant-scoped case inspection for Agency Manager (Flowchart 1: بررسی اولیه اطلاعات + تاریخچه).
+ */
+export async function getAgencyCaseDetail(
+  db: AppDatabase,
+  params: { ctx: DbContext; agencyId: string; actorUserId: string; caseId: string }
+) {
+  return withDbContext(db, params.ctx, async (tx) => {
+    const [caseRow] = await tx
+      .select({
+        id: agencyRequestCases.id,
+        requestId: agencyRequestCases.requestId,
+        agencyId: agencyRequestCases.agencyId,
+        status: agencyRequestCases.status,
+        trackingCode: publicRequests.trackingCode,
+        kind: publicRequests.kind,
+        customerRoleCode: publicRequests.customerRoleCode,
+        title: publicRequests.title,
+        description: publicRequests.description,
+        areaSqm: publicRequests.areaSqm,
+        priceTotalToman: publicRequests.priceTotalToman,
+        depositToman: publicRequests.depositToman,
+        monthlyRentToman: publicRequests.monthlyRentToman,
+        deedStatus: publicRequests.deedStatus,
+        latitude: publicRequests.latitude,
+        longitude: publicRequests.longitude,
+        manualLocationName: publicRequests.manualLocationName,
+        addressNote: publicRequests.addressNote,
+        payloadJson: publicRequests.payloadJson,
+        revisionNote: agencyRequestCases.revisionNote,
+        rejectionReason: agencyRequestCases.rejectionReason,
+        requiresNextAction: agencyRequestCases.requiresNextAction,
+        nextActionDueAt: agencyRequestCases.nextActionDueAt,
+        responseDeadlineAt: agencyRequestCases.responseDeadlineAt,
+        handlingExpiresAt: agencyRequestCases.handlingExpiresAt,
+        operationalAccessRevokedAt: agencyRequestCases.operationalAccessRevokedAt,
+      })
+      .from(agencyRequestCases)
+      .innerJoin(publicRequests, eq(agencyRequestCases.requestId, publicRequests.id))
+      .where(
+        and(
+          eq(agencyRequestCases.id, params.caseId),
+          eq(agencyRequestCases.agencyId, params.agencyId)
+        )
+      )
+      .limit(1);
+
+    if (!caseRow) return null;
+
+    const [locs, attachedDocs, actions, caseInteractions, versions] = await Promise.all([
+      tx.select().from(recordLocations).where(eq(recordLocations.requestId, caseRow.requestId)),
+      tx
+        .select({
+          documentId: publicRequestDocuments.documentId,
+          sectionKey: publicRequestDocuments.sectionKey,
+          replacedByDocumentId: publicRequestDocuments.replacedByDocumentId,
+          originalName: documents.originalName,
+          mimeType: documents.mimeType,
+          sizeBytes: documents.sizeBytes,
+        })
+        .from(publicRequestDocuments)
+        .innerJoin(documents, eq(publicRequestDocuments.documentId, documents.id))
+        .where(eq(publicRequestDocuments.requestId, caseRow.requestId)),
+      tx
+        .select()
+        .from(reviewActions)
+        .where(eq(reviewActions.caseId, caseRow.id))
+        .orderBy(desc(reviewActions.createdAt)),
+      tx
+        .select()
+        .from(interactions)
+        .where(eq(interactions.caseId, caseRow.id))
+        .orderBy(desc(interactions.createdAt)),
+      tx
+        .select()
+        .from(recordVersions)
+        .where(eq(recordVersions.caseId, caseRow.id))
+        .orderBy(desc(recordVersions.versionNumber)),
+    ]);
+
+    const docsWithUrls = attachedDocs
+      .filter((d) => !d.replacedByDocumentId)
+      .map((d) => ({
+        ...d,
+        signedUrl: buildSignedFileUrl({ fileId: d.documentId, userId: params.actorUserId }),
+      }));
+
+    return {
+      case: caseRow,
+      locations: locs,
+      documents: docsWithUrls,
+      reviewActions: actions,
+      interactions: caseInteractions,
+      versions,
+    };
+  });
+}
+
+/**
+ * Agency soft-archive (Flowchart 1: پایان یا بایگانی). Preserves history & revokes active assignments.
+ */
+export async function agencyArchiveCase(
+  db: AppDatabase,
+  params: {
+    ctx: DbContext;
+    agencyId: string;
+    actorUserId: string;
+    caseId: string;
+    reason?: string;
+    ipAddress?: string | null;
+    now?: Date;
+  }
+) {
+  const now = params.now ?? new Date();
+  return withDbContext(db, { ...params.ctx, isSystemJob: true }, async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(agencyRequestCases)
+      .where(
+        and(
+          eq(agencyRequestCases.id, params.caseId),
+          eq(agencyRequestCases.agencyId, params.agencyId)
+        )
+      )
+      .limit(1);
+    if (!existing) {
+      const err = new Error("پرونده در این دفتر یافت نشد.") as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+
+    const [updated] = await tx
+      .update(agencyRequestCases)
+      .set({
+        status: "ARCHIVED",
+        archivedAt: now,
+        closedAt: existing.closedAt ?? now,
+        operationalAccessRevokedAt: existing.operationalAccessRevokedAt ?? now,
+        requiresNextAction: false,
+        nextActionDueAt: null,
+        updatedAt: now,
+      })
+      .where(eq(agencyRequestCases.id, existing.id))
+      .returning();
+
+    await tx
+      .update(assignments)
+      .set({ isActive: false, endedAt: now })
+      .where(and(eq(assignments.caseId, existing.id), eq(assignments.isActive, true)));
+
+    await tx.insert(reviewActions).values({
+      agencyId: params.agencyId,
+      requestId: existing.requestId,
+      caseId: existing.id,
+      actionType: "ARCHIVE",
+      fromStatus: existing.status,
+      toStatus: "ARCHIVED",
+      reason: params.reason ?? null,
+      actorUserId: params.actorUserId,
+      actorRole: "AGENCY_MANAGER",
+    });
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      agencyId: params.agencyId,
+      action: "CASE_ARCHIVED_BY_AGENCY",
+      entityType: "agency_request_case",
+      entityId: existing.id,
+      reason: params.reason ?? null,
+      ipAddress: params.ipAddress ?? null,
+    });
+
+    return updated!;
   });
 }
