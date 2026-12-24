@@ -510,5 +510,13 @@ describe("v2 Flowchart Workflows, Versioning, Multi-Role Split & Location Govern
     });
     expect(archived.status).toBe("ARCHIVED");
     expect(archived.operationalAccessRevokedAt).toBeInstanceOf(Date);
+
+    await expect(
+      customerAddOrReplaceDocuments(appDb, {
+        customerUserId: cust1UserId,
+        caseId: submitted.case.id,
+        input: { addDocumentIds: [], sectionKey: "ATTACHMENTS" },
+      })
+    ).rejects.toThrow("امکان افزودن یا جایگزینی مستقیم فایل");
   });
 });

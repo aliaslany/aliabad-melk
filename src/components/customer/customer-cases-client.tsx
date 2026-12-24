@@ -31,8 +31,20 @@ type CustomerCaseRow = {
   responseDeadlineAt: string | Date | null;
   handlingStartedAt: string | Date | null;
   handlingExpiresAt: string | Date | null;
+  operationalAccessRevokedAt?: string | Date | null;
   selectedDuration: string | null;
 };
+
+const DIRECT_ATTACH_ALLOWED_STATUSES = new Set([
+  "PENDING_OFFICE_RESPONSE",
+  "NEEDS_REVISION",
+  "APPROVED",
+  "ACTIVE_HANDLING",
+]);
+
+function canEditAttachments(c: CustomerCaseRow): boolean {
+  return !c.operationalAccessRevokedAt && DIRECT_ATTACH_ALLOWED_STATUSES.has(c.status);
+}
 
 type AgencyOpt = { id: string; nameFa: string };
 
@@ -705,26 +717,28 @@ export function CustomerCasesClient({
                           <a href={d.signedUrl} target="_blank" rel="noreferrer" className="text-brand hover:underline">
                             {d.originalName}
                           </a>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReplacingDoc(
-                                replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
-                                  ? null
-                                  : { caseId: c.id, docId: d.documentId }
-                              )
-                            }
-                            className="text-[11px] font-medium text-ink-muted hover:text-brand"
-                          >
-                            {replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
-                              ? "لغو جایگزینی"
-                              : "جایگزینی فایل"}
-                          </button>
+                          {canEditAttachments(c) ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReplacingDoc(
+                                  replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
+                                    ? null
+                                    : { caseId: c.id, docId: d.documentId }
+                                )
+                              }
+                              className="text-[11px] font-medium text-ink-muted hover:text-brand"
+                            >
+                              {replacingDoc?.caseId === c.id && replacingDoc.docId === d.documentId
+                                ? "لغو جایگزینی"
+                                : "جایگزینی فایل"}
+                            </button>
+                          ) : null}
                         </li>
                       ))}
                     </ul>
                   ) : null}
-                  {c.status !== "ARCHIVED" ? (
+                  {canEditAttachments(c) ? (
                     <FileUploader
                       files={[]}
                       onUploaded={(doc) => handleAttachDirect(c.id, doc)}
@@ -734,7 +748,11 @@ export function CustomerCasesClient({
                           : "افزودن تصویر یا مدرک جدید به پرونده"
                       }
                     />
-                  ) : null}
+                  ) : (
+                    <p className="text-[11px] text-ink-muted">
+                      امکان افزودن یا جایگزینی فایل برای پرونده‌های غیرفعال، منتقل‌شده یا بایگانی‌شده وجود ندارد.
+                    </p>
+                  )}
                 </div>
 
                 {detailActions.length > 0 ? (

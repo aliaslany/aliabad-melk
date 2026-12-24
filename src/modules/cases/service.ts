@@ -1459,6 +1459,13 @@ export async function customerArchiveCase(
 /**
  * Allows customer to add or replace attachments after submission (Guide PDF p. 3 & p. 7).
  */
+const DIRECT_ATTACH_ALLOWED_STATUSES = new Set([
+  "PENDING_OFFICE_RESPONSE",
+  "NEEDS_REVISION",
+  "APPROVED",
+  "ACTIVE_HANDLING",
+]);
+
 export async function customerAddOrReplaceDocuments(
   db: AppDatabase,
   params: {
@@ -1490,6 +1497,17 @@ export async function customerAddOrReplaceDocuments(
     if (!existing) {
       const err = new Error("پرونده یافت نشد.") as Error & { status?: number };
       err.status = 404;
+      throw err;
+    }
+
+    if (
+      existing.operationalAccessRevokedAt !== null ||
+      !DIRECT_ATTACH_ALLOWED_STATUSES.has(existing.status)
+    ) {
+      const err = new Error(
+        "امکان افزودن یا جایگزینی مستقیم فایل در وضعیت فعلی این پرونده وجود ندارد."
+      ) as Error & { status?: number };
+      err.status = 409;
       throw err;
     }
 
