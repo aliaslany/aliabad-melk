@@ -217,6 +217,13 @@ export const listings = pgTable(
     description: text("description"),
     internalNotes: text("internal_notes"),
     responsibleMemberId: uuid("responsible_member_id"),
+    isPubliclyListed: boolean("is_publicly_listed").notNull().default(false),
+    publicApprovalStatus: text("public_approval_status").notNull().default("NONE"), // NONE | PENDING_ADMIN | APPROVED | REJECTED
+    publicApprovedAt: timestamp("public_approved_at", { withTimezone: true }),
+    publicApprovedByUserId: uuid("public_approved_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    publicRejectionReason: text("public_rejection_reason"),
     isActive: boolean("is_active").notNull().default(true),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

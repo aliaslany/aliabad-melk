@@ -590,3 +590,30 @@ CREATE POLICY review_actions_insert_policy ON review_actions FOR INSERT WITH CHE
       AND r.customer_user_id = app_current_user_id()
   )
 );
+
+-- Notifications: strict per-user read/update isolation
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS notifications_select_policy ON notifications;
+DROP POLICY IF EXISTS notifications_insert_policy ON notifications;
+DROP POLICY IF EXISTS notifications_update_policy ON notifications;
+
+CREATE POLICY notifications_select_policy ON notifications FOR SELECT USING (
+  app_is_system_job()
+  OR app_is_central_admin()
+  OR user_id = app_current_user_id()
+);
+CREATE POLICY notifications_insert_policy ON notifications FOR INSERT WITH CHECK (
+  app_is_system_job()
+  OR app_is_central_admin()
+  OR user_id = app_current_user_id()
+  OR (agency_id IS NOT NULL AND app_can_manage_agency(agency_id))
+);
+CREATE POLICY notifications_update_policy ON notifications FOR UPDATE USING (
+  app_is_system_job()
+  OR user_id = app_current_user_id()
+) WITH CHECK (
+  app_is_system_job()
+  OR user_id = app_current_user_id()
+);

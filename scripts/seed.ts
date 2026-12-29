@@ -401,6 +401,26 @@ async function seed() {
         valueJson: 24,
         description: "مهلت رسمی پاسخ‌گویی دفتر (ساعت تقویمی ۲۴/۷)",
       },
+      {
+        key: "approved_duration_reminder_hours",
+        valueJson: 24,
+        description: "یادآوری خودکار به مشتری برای انتخاب مدت رسیدگی پس از تأیید دفتر (ساعت)",
+      },
+      {
+        key: "approved_duration_expiry_hours",
+        valueJson: 72,
+        description: "بایگانی خودکار پرونده تأییدشده در صورت عدم انتخاب مدت رسیدگی توسط مشتری (ساعت)",
+      },
+      {
+        key: "needs_revision_reminder_hours",
+        valueJson: 24,
+        description: "یادآوری خودکار به مشتری برای ارسال اصلاحات در وضعیت نیازمند اصلاح (ساعت)",
+      },
+      {
+        key: "needs_revision_expiry_hours",
+        valueJson: 168,
+        description: "بایگانی خودکار پرونده در وضعیت نیازمند اصلاح پس از عدم اقدام مشتری (ساعت؛ پیش‌فرض ۷ روز)",
+      },
     ];
     for (const s of settingSeeds) {
       await db.insert(systemSettings).values(s).onConflictDoNothing({ target: systemSettings.key });
