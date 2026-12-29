@@ -5,7 +5,6 @@ import {
   agencyRequestCases,
   agencySettings,
   assignments,
-  notifications,
   publicRequests,
   reviewActions,
   smsMessages,
@@ -13,6 +12,7 @@ import {
   users,
 } from "@/db/schema";
 import { writeAuditLog } from "@/modules/audit/service";
+import { createNotification } from "@/modules/notifications/service";
 import { getSmsProvider } from "@/modules/sms/factory";
 import type { SmsProvider } from "@/modules/sms/provider";
 import { sendSystemPatternSms } from "@/modules/sms/service";
@@ -25,6 +25,10 @@ export type JobRunSummary = {
   slaExpiredCount: number;
   reminderSentCount: number;
   handlingExpiredCount: number;
+  approvalRemindedCount: number;
+  approvalExpiredCount: number;
+  revisionRemindedCount: number;
+  revisionExpiredCount: number;
   smsPolledCount: number;
   smsRetriedCount: number;
 };
@@ -50,6 +54,10 @@ export async function runScheduledJobs(
       slaExpiredCount: 0,
       reminderSentCount: 0,
       handlingExpiredCount: 0,
+      approvalRemindedCount: 0,
+      approvalExpiredCount: 0,
+      revisionRemindedCount: 0,
+      revisionExpiredCount: 0,
       smsPolledCount: 0,
       smsRetriedCount: 0,
     };
@@ -59,6 +67,10 @@ export async function runScheduledJobs(
   let slaExpiredCount = 0;
   let reminderSentCount = 0;
   let handlingExpiredCount = 0;
+  let approvalRemindedCount = 0;
+  let approvalExpiredCount = 0;
+  let revisionRemindedCount = 0;
+  let revisionExpiredCount = 0;
   let smsPolledCount = 0;
   let smsRetriedCount = 0;
 
@@ -71,6 +83,10 @@ export async function runScheduledJobs(
         inArray(systemSettings.key, [
           "pre_sla_warning_hours_default",
           "pre_handling_expiry_reminder_hours",
+          "approved_duration_reminder_hours",
+          "approved_duration_expiry_hours",
+          "needs_revision_reminder_hours",
+          "needs_revision_expiry_hours",
           "sms_retry_max_attempts",
           "sms_retry_backoff_minutes",
         ])
@@ -84,6 +100,22 @@ export async function runScheduledJobs(
       typeof settingsMap.get("pre_handling_expiry_reminder_hours") === "number"
         ? (settingsMap.get("pre_handling_expiry_reminder_hours") as number)
         : 24;
+    const approvedReminderHours =
+      typeof settingsMap.get("approved_duration_reminder_hours") === "number"
+        ? (settingsMap.get("approved_duration_reminder_hours") as number)
+        : 24;
+    const approvedExpiryHours =
+      typeof settingsMap.get("approved_duration_expiry_hours") === "number"
+        ? (settingsMap.get("approved_duration_expiry_hours") as number)
+        : 72;
+    const revisionReminderHours =
+      typeof settingsMap.get("needs_revision_reminder_hours") === "number"
+        ? (settingsMap.get("needs_revision_reminder_hours") as number)
+        : 24;
+    const revisionExpiryHours =
+      typeof settingsMap.get("needs_revision_expiry_hours") === "number"
+        ? (settingsMap.get("needs_revision_expiry_hours") as number)
+        : 168;
     const smsMaxAttempts =
       typeof settingsMap.get("sms_retry_max_attempts") === "number"
         ? (settingsMap.get("sms_retry_max_attempts") as number)
@@ -197,7 +229,7 @@ export async function runScheduledJobs(
         entityId: c.id,
       });
 
-      await db.insert(notifications).values({
+      await createNotification(db, {
         userId: c.customerUserId,
         agencyId: c.agencyId,
         kind: "CASE_NO_RESPONSE",
@@ -319,6 +351,239 @@ export async function runScheduledJobs(
           provider,
         });
       }
+      await createNotification(db, {
+        userId: c.customerUserId,
+        agencyId: c.agencyId,
+        kind: "CASE_EXPIRED",
+        titleFa: "پایان مهلت رسیدگی پرونده",
+        bodyFa: `مهلت رسیدگی پرونده ${req?.trackingCode ?? ""} به پایان رسید. می‌توانید آن را تمدید، منتقل یا بایگانی کنید.`,
+      });
+    }
+
+    // 3b. APPROVED awaiting duration — AUTO-ARCHIVE expiry (run BEFORE reminder)
+    const approvalExpiryBefore = new Date(now.getTime() - approvedExpiryHours * 3_600_000);
+    const expiredApprovals = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      const updated = await tx
+        .update(agencyRequestCases)
+        .set({
+          status: "ARCHIVED",
+          archivedAt: now,
+          operationalAccessRevokedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(agencyRequestCases.status, "APPROVED"),
+            isNotNull(agencyRequestCases.officeRespondedAt),
+            lte(agencyRequestCases.officeRespondedAt, approvalExpiryBefore)
+          )
+        )
+        .returning();
+      for (const c of updated) {
+        await tx
+          .update(assignments)
+          .set({ isActive: false, endedAt: now })
+          .where(and(eq(assignments.caseId, c.id), eq(assignments.isActive, true)));
+        await tx.insert(reviewActions).values({
+          agencyId: c.agencyId,
+          requestId: c.requestId,
+          caseId: c.id,
+          actionType: "ARCHIVE",
+          fromStatus: "APPROVED",
+          toStatus: "ARCHIVED",
+          reason: `بایگانی خودکار به دلیل عدم انتخاب مدت رسیدگی پس از ${approvedExpiryHours} ساعت.`,
+          actorRole: "SYSTEM",
+        });
+      }
+      return updated;
+    });
+
+    for (const c of expiredApprovals) {
+      approvalExpiredCount += 1;
+      const [req] = await db
+        .select({ trackingCode: publicRequests.trackingCode })
+        .from(publicRequests)
+        .where(eq(publicRequests.id, c.requestId))
+        .limit(1);
+      await writeAuditLog(db, {
+        agencyId: c.agencyId,
+        action: "CASE_APPROVED_TIMEOUT_ARCHIVED",
+        entityType: "agency_request_case",
+        entityId: c.id,
+      });
+      await createNotification(db, {
+        userId: c.customerUserId,
+        agencyId: c.agencyId,
+        kind: "CASE_APPROVED_EXPIRED",
+        titleFa: "بایگانی خودکار پرونده تأییدشده",
+        bodyFa: `به دلیل عدم انتخاب مدت رسیدگی، پرونده ${req?.trackingCode ?? ""} پس از ${approvedExpiryHours} ساعت بایگانی شد.`,
+      });
+    }
+
+    // 3c. APPROVED awaiting duration — single reminder
+    const approvalRemindBefore = new Date(now.getTime() - approvedReminderHours * 3_600_000);
+    const approvalRemindDue = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      return tx
+        .update(agencyRequestCases)
+        .set({ approvalReminderSentAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(agencyRequestCases.status, "APPROVED"),
+            isNull(agencyRequestCases.approvalReminderSentAt),
+            isNotNull(agencyRequestCases.officeRespondedAt),
+            lte(agencyRequestCases.officeRespondedAt, approvalRemindBefore)
+          )
+        )
+        .returning();
+    });
+
+    for (const c of approvalRemindDue) {
+      approvalRemindedCount += 1;
+      const [cust] = await db
+        .select({ phone: users.phone })
+        .from(users)
+        .where(eq(users.id, c.customerUserId))
+        .limit(1);
+      const [req] = await db
+        .select({ trackingCode: publicRequests.trackingCode })
+        .from(publicRequests)
+        .where(eq(publicRequests.id, c.requestId))
+        .limit(1);
+      const [agency] = await db
+        .select({ nameFa: agencies.nameFa })
+        .from(agencies)
+        .where(eq(agencies.id, c.agencyId))
+        .limit(1);
+      await createNotification(db, {
+        userId: c.customerUserId,
+        agencyId: c.agencyId,
+        kind: "CASE_DURATION_REQUIRED_REMINDER",
+        titleFa: "یادآوری انتخاب مدت رسیدگی",
+        bodyFa: `پرونده ${req?.trackingCode ?? ""} توسط دفتر ${agency?.nameFa ?? ""} تأیید شده است. لطفاً مدت رسیدگی را در پنل مشتری انتخاب کنید تا بایگانی نشود.`,
+      });
+      if (cust?.phone && req && agency) {
+        await sendSystemPatternSms(db, {
+          eventCode: "CASE_DURATION_REQUIRED",
+          to: cust.phone,
+          variables: [req.trackingCode, agency.nameFa],
+          recipientUserId: c.customerUserId,
+          agencyId: c.agencyId,
+          dedupKey: `APPROVAL_REMINDER:${c.id}:${c.officeRespondedAt?.toISOString() ?? ""}`,
+          provider,
+        });
+      }
+    }
+
+    // 3d. NEEDS_REVISION awaiting customer edits — AUTO-ARCHIVE expiry (run BEFORE reminder)
+    const revisionExpiryBefore = new Date(now.getTime() - revisionExpiryHours * 3_600_000);
+    const expiredRevisions = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      const updated = await tx
+        .update(agencyRequestCases)
+        .set({
+          status: "ARCHIVED",
+          archivedAt: now,
+          operationalAccessRevokedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(agencyRequestCases.status, "NEEDS_REVISION"),
+            sql`COALESCE(${agencyRequestCases.slaPausedAt}, ${agencyRequestCases.updatedAt}) <= ${revisionExpiryBefore.toISOString()}::timestamptz`
+          )
+        )
+        .returning();
+      for (const c of updated) {
+        await tx
+          .update(assignments)
+          .set({ isActive: false, endedAt: now })
+          .where(and(eq(assignments.caseId, c.id), eq(assignments.isActive, true)));
+        await tx.insert(reviewActions).values({
+          agencyId: c.agencyId,
+          requestId: c.requestId,
+          caseId: c.id,
+          actionType: "ARCHIVE",
+          fromStatus: "NEEDS_REVISION",
+          toStatus: "ARCHIVED",
+          reason: `بایگانی خودکار به دلیل عدم ارسال اصلاحات پس از ${revisionExpiryHours} ساعت.`,
+          actorRole: "SYSTEM",
+        });
+      }
+      return updated;
+    });
+
+    for (const c of expiredRevisions) {
+      revisionExpiredCount += 1;
+      const [req] = await db
+        .select({ trackingCode: publicRequests.trackingCode })
+        .from(publicRequests)
+        .where(eq(publicRequests.id, c.requestId))
+        .limit(1);
+      await writeAuditLog(db, {
+        agencyId: c.agencyId,
+        action: "CASE_REVISION_TIMEOUT_ARCHIVED",
+        entityType: "agency_request_case",
+        entityId: c.id,
+      });
+      await createNotification(db, {
+        userId: c.customerUserId,
+        agencyId: c.agencyId,
+        kind: "CASE_REVISION_EXPIRED",
+        titleFa: "بایگانی خودکار پرونده نیازمند اصلاح",
+        bodyFa: `به دلیل عدم ارسال اصلاحات، پرونده ${req?.trackingCode ?? ""} پس از ${revisionExpiryHours} ساعت بایگانی شد.`,
+      });
+    }
+
+    // 3e. NEEDS_REVISION awaiting customer edits — single reminder
+    const revisionRemindBefore = new Date(now.getTime() - revisionReminderHours * 3_600_000);
+    const revisionRemindDue = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+      return tx
+        .update(agencyRequestCases)
+        .set({ revisionReminderSentAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(agencyRequestCases.status, "NEEDS_REVISION"),
+            isNull(agencyRequestCases.revisionReminderSentAt),
+            sql`COALESCE(${agencyRequestCases.slaPausedAt}, ${agencyRequestCases.updatedAt}) <= ${revisionRemindBefore.toISOString()}::timestamptz`
+          )
+        )
+        .returning();
+    });
+
+    for (const c of revisionRemindDue) {
+      revisionRemindedCount += 1;
+      const [cust] = await db
+        .select({ phone: users.phone })
+        .from(users)
+        .where(eq(users.id, c.customerUserId))
+        .limit(1);
+      const [req] = await db
+        .select({ trackingCode: publicRequests.trackingCode })
+        .from(publicRequests)
+        .where(eq(publicRequests.id, c.requestId))
+        .limit(1);
+      const [agency] = await db
+        .select({ nameFa: agencies.nameFa })
+        .from(agencies)
+        .where(eq(agencies.id, c.agencyId))
+        .limit(1);
+      await createNotification(db, {
+        userId: c.customerUserId,
+        agencyId: c.agencyId,
+        kind: "CASE_NEEDS_REVISION_REMINDER",
+        titleFa: "یادآوری ارسال اصلاحات پرونده",
+        bodyFa: `پرونده ${req?.trackingCode ?? ""} همچنان در انتظار ارسال اصلاحات شماست تا از بایگانی خودکار جلوگیری شود.`,
+      });
+      if (cust?.phone && req && agency) {
+        await sendSystemPatternSms(db, {
+          eventCode: "CASE_NEEDS_REVISION",
+          to: cust.phone,
+          variables: [req.trackingCode, agency.nameFa],
+          recipientUserId: c.customerUserId,
+          agencyId: c.agencyId,
+          dedupKey: `REVISION_REMINDER:${c.id}:${c.slaPausedAt?.toISOString() ?? ""}`,
+          provider,
+        });
+      }
     }
 
     // 4. Poll Melipayamak delivery receipts for SENT messages
@@ -416,6 +681,10 @@ export async function runScheduledJobs(
       slaExpiredCount,
       reminderSentCount,
       handlingExpiredCount,
+      approvalRemindedCount,
+      approvalExpiredCount,
+      revisionRemindedCount,
+      revisionExpiredCount,
       smsPolledCount,
       smsRetriedCount,
     };

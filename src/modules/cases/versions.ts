@@ -6,7 +6,6 @@ import {
   agencyRequestCases,
   agencySettings,
   fileAccessPermissions,
-  notifications,
   publicRequestDocuments,
   publicRequests,
   recordVersions,
@@ -14,6 +13,7 @@ import {
   users,
 } from "@/db/schema";
 import { writeAuditLog } from "@/modules/audit/service";
+import { createNotification } from "@/modules/notifications/service";
 import type { SmsProvider } from "@/modules/sms/provider";
 import { sendSystemPatternSms } from "@/modules/sms/service";
 
@@ -400,7 +400,7 @@ export async function reviewCaseEditVersion(
     });
   }
 
-  await db.insert(notifications).values({
+  await createNotification(db, {
     userId: outcome.version.customerUserId,
     agencyId: params.agencyId,
     kind:

@@ -1,17 +1,40 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import type { AppDatabase } from "@/db";
+import { withDbContext, type AppDatabase } from "@/db";
 import {
   agencies,
   agencyMembers,
   agencySettings,
+  agencySlugHistory,
+  dealTypes,
+  listings,
+  locations,
+  properties,
+  propertyTypes,
   roles,
   userRoles,
+  users,
 } from "@/db/schema";
 import { encryptSensitiveField } from "@/lib/crypto";
 import { getEnv } from "@/lib/env";
 import { sanitizeSlug } from "@/lib/persian";
 import { writeAuditLog } from "@/modules/audit/service";
+import { createNotification } from "@/modules/notifications/service";
+
+const safePublicUrlSchema = z
+  .string()
+  .trim()
+  .max(500)
+  .refine(
+    (v) =>
+      v === "" ||
+      (v.startsWith("/") && !v.startsWith("//")) ||
+      v.startsWith("https://") ||
+      v.startsWith("http://"),
+    "نشانی تصویر باید با https:// یا / شروع شود."
+  )
+  .optional()
+  .nullable();
 
 export const agencyApplicationSchema = z.object({
   nameFa: z.string().trim().min(2, "نام دفتر حداقل ۲ کاراکتر باشد.").max(120),
@@ -31,6 +54,43 @@ export type PublicAgencyDto = {
   publicPhone: string | null;
   publicAddress: string | null;
   publicBio: string | null;
+  publicLogoUrl: string | null;
+  publicBannerUrl: string | null;
+  workingHoursFa: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  showConsultantsPublicly: boolean;
+};
+
+export type PublicAgencyListingDto = {
+  id: string;
+  fileCode: string;
+  title: string;
+  dealTypeNameFa: string;
+  propertyTypeNameFa: string;
+  locationNameFa: string;
+  areaSqm: number | null;
+  rooms: number | null;
+  priceTotalToman: number | null;
+  depositToman: number | null;
+  monthlyRentToman: number | null;
+  description: string | null;
+};
+
+const PUBLIC_AGENCY_COLUMNS = {
+  id: agencies.id,
+  slug: agencies.slug,
+  nameFa: agencies.nameFa,
+  isCentralDefault: agencies.isCentralDefault,
+  publicPhone: agencies.publicPhone,
+  publicAddress: agencies.publicAddress,
+  publicBio: agencies.publicBio,
+  publicLogoUrl: agencies.publicLogoUrl,
+  publicBannerUrl: agencies.publicBannerUrl,
+  workingHoursFa: agencies.workingHoursFa,
+  latitude: agencies.latitude,
+  longitude: agencies.longitude,
+  showConsultantsPublicly: agencies.showConsultantsPublicly,
 };
 
 /**
@@ -42,15 +102,7 @@ export async function listPublishedAgencies(
   db: AppDatabase
 ): Promise<PublicAgencyDto[]> {
   return db
-    .select({
-      id: agencies.id,
-      slug: agencies.slug,
-      nameFa: agencies.nameFa,
-      isCentralDefault: agencies.isCentralDefault,
-      publicPhone: agencies.publicPhone,
-      publicAddress: agencies.publicAddress,
-      publicBio: agencies.publicBio,
-    })
+    .select(PUBLIC_AGENCY_COLUMNS)
     .from(agencies)
     .where(
       and(
@@ -69,15 +121,7 @@ export async function getPublishedAgencyBySlug(
   if (!slug) return null;
 
   const [agency] = await db
-    .select({
-      id: agencies.id,
-      slug: agencies.slug,
-      nameFa: agencies.nameFa,
-      isCentralDefault: agencies.isCentralDefault,
-      publicPhone: agencies.publicPhone,
-      publicAddress: agencies.publicAddress,
-      publicBio: agencies.publicBio,
-    })
+    .select(PUBLIC_AGENCY_COLUMNS)
     .from(agencies)
     .where(
       and(
@@ -89,6 +133,118 @@ export async function getPublishedAgencyBySlug(
     .limit(1);
 
   return agency ?? null;
+}
+
+/**
+ * Resolves a published agency by current slug OR permanent historical slug.
+ * Historical slugs never get recycled and always redirect permanently to the current slug.
+ */
+export async function getPublishedAgencyBySlugOrRedirect(
+  db: AppDatabase,
+  rawSlug: string
+): Promise<{ agency: PublicAgencyDto; redirectedFromSlug: string | null } | null> {
+  const slug = sanitizeSlug(rawSlug);
+  if (!slug) return null;
+
+  const direct = await getPublishedAgencyBySlug(db, slug);
+  if (direct) return { agency: direct, redirectedFromSlug: null };
+
+  const [hist] = await db
+    .select({ agencyId: agencySlugHistory.agencyId, oldSlug: agencySlugHistory.oldSlug })
+    .from(agencySlugHistory)
+    .where(eq(agencySlugHistory.oldSlug, slug))
+    .limit(1);
+  if (!hist) return null;
+
+  const [agency] = await db
+    .select(PUBLIC_AGENCY_COLUMNS)
+    .from(agencies)
+    .where(
+      and(
+        eq(agencies.id, hist.agencyId),
+        eq(agencies.status, "APPROVED"),
+        eq(agencies.isPublishedPublicly, true)
+      )
+    )
+    .limit(1);
+  if (!agency) return null;
+
+  return { agency, redirectedFromSlug: hist.oldSlug };
+}
+
+export async function listPublicAgencyConsultants(
+  db: AppDatabase,
+  agencyId: string
+): Promise<Array<{ displayName: string; titleFa: string | null }>> {
+  const rows = await db
+    .select({
+      fullName: users.fullName,
+      firstName: users.firstName,
+      lastName: users.lastName,
+      titleFa: agencyMembers.titleFa,
+      role: agencyMembers.role,
+    })
+    .from(agencyMembers)
+    .innerJoin(users, eq(agencyMembers.userId, users.id))
+    .where(and(eq(agencyMembers.agencyId, agencyId), eq(agencyMembers.isActive, true)));
+
+  return rows.map((r) => ({
+    displayName:
+      r.fullName?.trim() ||
+      [r.firstName, r.lastName].filter(Boolean).join(" ").trim() ||
+      (r.role === "AGENCY_MANAGER" ? "مدیر دفتر" : "مشاور"),
+    titleFa: r.titleFa ?? (r.role === "AGENCY_MANAGER" ? "مدیر دفتر" : "مشاور املاک"),
+  }));
+}
+
+/**
+ * STRICT ALLOW-LIST public listings query.
+ * Double-gated: agency requested (`isPubliclyListed = true`) AND Central Admin approved (`publicApprovalStatus = 'APPROVED'`).
+ * NEVER exposes exact coordinates, owner info, deed numbers, internal notes, or private CRM fields.
+ */
+export async function listPublicAgencyListings(
+  db: AppDatabase,
+  agencyId: string
+): Promise<PublicAgencyListingDto[]> {
+  return withDbContext(db, { isSystemJob: true }, async (tx) => {
+    const rows = await tx
+      .select({
+        id: listings.id,
+        fileCode: listings.fileCode,
+        title: properties.title,
+        dealTypeNameFa: dealTypes.nameFa,
+        propertyTypeNameFa: propertyTypes.nameFa,
+        locationNameFa: locations.nameFa,
+        areaSqm: properties.areaSqm,
+        rooms: properties.rooms,
+        priceTotalToman: listings.priceTotalToman,
+        depositToman: listings.depositToman,
+        monthlyRentToman: listings.monthlyRentToman,
+        description: listings.description,
+      })
+      .from(listings)
+      .innerJoin(properties, eq(listings.propertyId, properties.id))
+      .innerJoin(locations, eq(properties.locationId, locations.id))
+      .innerJoin(propertyTypes, eq(properties.propertyTypeId, propertyTypes.id))
+      .innerJoin(dealTypes, eq(listings.dealTypeId, dealTypes.id))
+      .where(
+        and(
+          eq(listings.agencyId, agencyId),
+          eq(listings.status, "ACTIVE"),
+          eq(listings.isActive, true),
+          isNull(listings.archivedAt),
+          eq(listings.isPubliclyListed, true),
+          eq(listings.publicApprovalStatus, "APPROVED")
+        )
+      )
+      .orderBy(desc(listings.publicApprovedAt), desc(listings.createdAt))
+      .limit(24);
+
+    return rows.map((r) => ({
+      ...r,
+      description: r.description ? r.description.slice(0, 280) : null,
+    }));
+  });
 }
 
 export async function applyForAgency(
@@ -111,8 +267,13 @@ export async function applyForAgency(
     .from(agencies)
     .where(eq(agencies.slug, slug))
     .limit(1);
-  if (existing) {
-    const err = new Error("این شناسه لینک قبلاً ثبت شده است.") as Error & { status?: number };
+  const [historical] = await db
+    .select({ id: agencySlugHistory.id })
+    .from(agencySlugHistory)
+    .where(eq(agencySlugHistory.oldSlug, slug))
+    .limit(1);
+  if (existing || historical) {
+    const err = new Error("این شناسه لینک قبلاً ثبت یا رزرو شده است.") as Error & { status?: number };
     err.status = 409;
     throw err;
   }
@@ -321,4 +482,272 @@ export async function reviewAgencyVerification(
   });
 
   return updated!;
+}
+
+export const updateAgencyPublicProfileSchema = z.object({
+  publicPhone: z.string().trim().max(32).optional().nullable(),
+  publicAddress: z.string().trim().max(300).optional().nullable(),
+  publicBio: z.string().trim().max(800).optional().nullable(),
+  publicLogoUrl: safePublicUrlSchema,
+  publicBannerUrl: safePublicUrlSchema,
+  workingHoursFa: z.string().trim().max(200).optional().nullable(),
+  latitude: z.number().min(-90).max(90).optional().nullable(),
+  longitude: z.number().min(-180).max(180).optional().nullable(),
+  showConsultantsPublicly: z.boolean().optional(),
+});
+
+export async function updateAgencyPublicProfile(
+  db: AppDatabase,
+  params: {
+    agencyId: string;
+    actorUserId: string;
+    input: z.infer<typeof updateAgencyPublicProfileSchema>;
+    ipAddress?: string | null;
+  }
+) {
+  const [updated] = await db
+    .update(agencies)
+    .set({
+      ...(params.input.publicPhone !== undefined
+        ? { publicPhone: params.input.publicPhone || null }
+        : {}),
+      ...(params.input.publicAddress !== undefined
+        ? { publicAddress: params.input.publicAddress || null }
+        : {}),
+      ...(params.input.publicBio !== undefined
+        ? { publicBio: params.input.publicBio || null }
+        : {}),
+      ...(params.input.publicLogoUrl !== undefined
+        ? { publicLogoUrl: params.input.publicLogoUrl || null }
+        : {}),
+      ...(params.input.publicBannerUrl !== undefined
+        ? { publicBannerUrl: params.input.publicBannerUrl || null }
+        : {}),
+      ...(params.input.workingHoursFa !== undefined
+        ? { workingHoursFa: params.input.workingHoursFa || null }
+        : {}),
+      ...(params.input.latitude !== undefined ? { latitude: params.input.latitude } : {}),
+      ...(params.input.longitude !== undefined ? { longitude: params.input.longitude } : {}),
+      ...(params.input.showConsultantsPublicly !== undefined
+        ? { showConsultantsPublicly: params.input.showConsultantsPublicly }
+        : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(agencies.id, params.agencyId))
+    .returning(PUBLIC_AGENCY_COLUMNS);
+
+  if (!updated) {
+    const err = new Error("دفتر املاک یافت نشد.") as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+
+  await writeAuditLog(db, {
+    actorUserId: params.actorUserId,
+    agencyId: params.agencyId,
+    action: "AGENCY_PUBLIC_PROFILE_UPDATED",
+    entityType: "agency",
+    entityId: params.agencyId,
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return updated;
+}
+
+export async function changeAgencySlug(
+  db: AppDatabase,
+  params: {
+    agencyId: string;
+    newSlug: string;
+    actorUserId: string;
+    ipAddress?: string | null;
+  }
+) {
+  const nextSlug = sanitizeSlug(params.newSlug);
+  if (nextSlug.length < 3) {
+    const err = new Error("شناسه جدید معتبر نیست (حداقل ۳ کاراکتر انگلیسی، عدد یا خط تیره).") as Error & {
+      status?: number;
+    };
+    err.status = 400;
+    throw err;
+  }
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: agencies.id, slug: agencies.slug, nameFa: agencies.nameFa })
+      .from(agencies)
+      .where(eq(agencies.id, params.agencyId))
+      .limit(1);
+    if (!existing) {
+      const err = new Error("دفتر املاک یافت نشد.") as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+    if (existing.slug === nextSlug) {
+      return existing;
+    }
+
+    const [takenAgency] = await tx
+      .select({ id: agencies.id })
+      .from(agencies)
+      .where(eq(agencies.slug, nextSlug))
+      .limit(1);
+    const [takenHistory] = await tx
+      .select({ id: agencySlugHistory.id })
+      .from(agencySlugHistory)
+      .where(eq(agencySlugHistory.oldSlug, nextSlug))
+      .limit(1);
+    if (takenAgency || takenHistory) {
+      const err = new Error(
+        "این شناسه قبلاً استفاده شده و برای حفظ اعتبار کدهای QR قابل بازاستفاده نیست."
+      ) as Error & { status?: number };
+      err.status = 409;
+      throw err;
+    }
+
+    await tx.insert(agencySlugHistory).values({
+      agencyId: existing.id,
+      oldSlug: existing.slug,
+      changedByUserId: params.actorUserId,
+    });
+
+    const [updated] = await tx
+      .update(agencies)
+      .set({ slug: nextSlug, updatedAt: new Date() })
+      .where(eq(agencies.id, existing.id))
+      .returning({ id: agencies.id, slug: agencies.slug, nameFa: agencies.nameFa });
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      agencyId: existing.id,
+      action: "AGENCY_SLUG_CHANGED",
+      entityType: "agency",
+      entityId: existing.id,
+      diff: { before: { slug: existing.slug }, after: { slug: nextSlug } },
+      ipAddress: params.ipAddress ?? null,
+    });
+
+    return updated!;
+  });
+}
+
+export async function listPendingPublicListingsForAdmin(db: AppDatabase) {
+  return withDbContext(db, { isSystemJob: true }, async (tx) => {
+    return tx
+      .select({
+        id: listings.id,
+        agencyId: listings.agencyId,
+        agencyNameFa: agencies.nameFa,
+        agencySlug: agencies.slug,
+        fileCode: listings.fileCode,
+        title: properties.title,
+        dealTypeNameFa: dealTypes.nameFa,
+        propertyTypeNameFa: propertyTypes.nameFa,
+        locationNameFa: locations.nameFa,
+        areaSqm: properties.areaSqm,
+        priceTotalToman: listings.priceTotalToman,
+        depositToman: listings.depositToman,
+        monthlyRentToman: listings.monthlyRentToman,
+        publicApprovalStatus: listings.publicApprovalStatus,
+        description: listings.description,
+      })
+      .from(listings)
+      .innerJoin(agencies, eq(listings.agencyId, agencies.id))
+      .innerJoin(properties, eq(listings.propertyId, properties.id))
+      .innerJoin(locations, eq(properties.locationId, locations.id))
+      .innerJoin(propertyTypes, eq(properties.propertyTypeId, propertyTypes.id))
+      .innerJoin(dealTypes, eq(listings.dealTypeId, dealTypes.id))
+      .where(
+        and(
+          eq(listings.isPubliclyListed, true),
+          eq(listings.publicApprovalStatus, "PENDING_ADMIN"),
+          isNull(listings.archivedAt)
+        )
+      )
+      .orderBy(desc(listings.updatedAt));
+  });
+}
+
+export async function reviewPublicListingApproval(
+  db: AppDatabase,
+  params: {
+    listingId: string;
+    decision: "APPROVE" | "REJECT";
+    reason?: string | null;
+    actorUserId: string;
+    ipAddress?: string | null;
+  }
+) {
+  const now = new Date();
+  const updated = await withDbContext(db, { isSystemJob: true }, async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(listings)
+      .where(eq(listings.id, params.listingId))
+      .limit(1);
+    if (!existing) {
+      const err = new Error("فایل یافت نشد.") as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+
+    const [row] = await tx
+      .update(listings)
+      .set({
+        isPubliclyListed: params.decision === "APPROVE",
+        publicApprovalStatus: params.decision === "APPROVE" ? "APPROVED" : "REJECTED",
+        publicApprovedAt: params.decision === "APPROVE" ? now : null,
+        publicApprovedByUserId: params.decision === "APPROVE" ? params.actorUserId : null,
+        publicRejectionReason: params.decision === "REJECT" ? (params.reason ?? null) : null,
+        updatedAt: now,
+      })
+      .where(eq(listings.id, params.listingId))
+      .returning();
+
+    await writeAuditLog(tx, {
+      actorUserId: params.actorUserId,
+      agencyId: existing.agencyId,
+      action:
+        params.decision === "APPROVE"
+          ? "LISTING_PUBLIC_APPROVED"
+          : "LISTING_PUBLIC_REJECTED",
+      entityType: "listing",
+      entityId: existing.id,
+      reason: params.reason ?? null,
+      ipAddress: params.ipAddress ?? null,
+    });
+
+    return row!;
+  });
+
+  const managers = await db
+    .select({ userId: agencyMembers.userId })
+    .from(agencyMembers)
+    .where(
+      and(
+        eq(agencyMembers.agencyId, updated.agencyId),
+        eq(agencyMembers.role, "AGENCY_MANAGER"),
+        eq(agencyMembers.isActive, true)
+      )
+    );
+  for (const m of managers) {
+    await createNotification(db, {
+      userId: m.userId,
+      agencyId: updated.agencyId,
+      kind:
+        params.decision === "APPROVE"
+          ? "PUBLIC_LISTING_APPROVED"
+          : "PUBLIC_LISTING_REJECTED",
+      titleFa:
+        params.decision === "APPROVE"
+          ? "تأیید نمایش عمومی فایل"
+          : "رد نمایش عمومی فایل",
+      bodyFa:
+        params.decision === "APPROVE"
+          ? `فایل ${updated.fileCode} در صفحه عمومی دفتر شما منتشر شد.`
+          : `درخواست انتشار عمومی فایل ${updated.fileCode} رد شد${params.reason ? `: ${params.reason}` : "."}`,
+    });
+  }
+
+  return updated;
 }

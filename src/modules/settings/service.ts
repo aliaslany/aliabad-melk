@@ -18,6 +18,38 @@ export const updateSettingSchema = z.discriminatedUnion("key", [
     value: z.number().int().min(1).max(168),
   }),
   z.object({
+    key: z.literal("pre_sla_warning_hours_default"),
+    value: z.number().int().min(1).max(23),
+  }),
+  z.object({
+    key: z.literal("pre_handling_expiry_reminder_hours"),
+    value: z.number().int().min(1).max(168),
+  }),
+  z.object({
+    key: z.literal("sms_retry_max_attempts"),
+    value: z.number().int().min(1).max(10),
+  }),
+  z.object({
+    key: z.literal("handling_duration_anchor"),
+    value: z.enum(["OFFICE_ACCEPTED_AT", "DURATION_SELECTED_AT"]),
+  }),
+  z.object({
+    key: z.literal("approved_duration_reminder_hours"),
+    value: z.number().int().min(1).max(168),
+  }),
+  z.object({
+    key: z.literal("approved_duration_expiry_hours"),
+    value: z.number().int().min(2).max(720),
+  }),
+  z.object({
+    key: z.literal("needs_revision_reminder_hours"),
+    value: z.number().int().min(1).max(336),
+  }),
+  z.object({
+    key: z.literal("needs_revision_expiry_hours"),
+    value: z.number().int().min(2).max(1440),
+  }),
+  z.object({
     key: z.literal("agency_verification_required_docs"),
     value: z.array(z.string().trim().min(2).max(120)).min(1).max(20),
   }),

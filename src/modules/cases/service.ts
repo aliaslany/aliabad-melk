@@ -11,7 +11,6 @@ import {
   documents,
   fileAccessPermissions,
   interactions,
-  notifications,
   publicRequestDocuments,
   publicRequests,
   recordLocations,
@@ -20,6 +19,7 @@ import {
   systemSettings,
   users,
 } from "@/db/schema";
+import { createNotification } from "@/modules/notifications/service";
 import {
   HANDLING_DURATION_CODES,
   computeHandlingExpiry,
@@ -184,6 +184,7 @@ export async function respondToCaseByAgency(
           officeResponseStatus: "NEEDS_REVISION",
           officeResponseByUserId: params.actorUserId,
           revisionNote: note,
+          revisionReminderSentAt: null,
           updatedAt: now,
         })
         .where(eq(agencyRequestCases.id, existing.id))
@@ -227,6 +228,7 @@ export async function respondToCaseByAgency(
             officeResponseByUserId: params.actorUserId,
             revisionNote: null,
             slaPausedAt: null,
+            approvalReminderSentAt: null,
             updatedAt: now,
           })
           .where(eq(agencyRequestCases.id, existing.id))
@@ -401,7 +403,7 @@ export async function respondToCaseByAgency(
     }
   }
 
-  await db.insert(notifications).values({
+  await createNotification(db, {
     userId: outcome.customerUserId,
     agencyId: params.agencyId,
     kind:
@@ -1320,6 +1322,8 @@ export async function customerResubmitRevisedCase(
         closedAt: null,
         revisionNote: null,
         rejectionReason: null,
+        revisionReminderSentAt: null,
+        approvalReminderSentAt: null,
         updatedAt: now,
       })
       .where(eq(agencyRequestCases.id, existing.id))
