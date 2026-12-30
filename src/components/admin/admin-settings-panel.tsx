@@ -209,7 +209,7 @@ export function AdminSettingsPanel({ initialSettings }: { initialSettings: Setti
             <input
               type="number"
               min={1}
-              max={72}
+              max={168}
               value={preExpiryHours}
               onChange={(e) =>
                 setSettings((prev) =>

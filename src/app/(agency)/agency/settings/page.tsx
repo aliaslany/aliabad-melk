@@ -21,6 +21,7 @@ export default async function AgencySettingsPage() {
       .limit(1),
     db
       .select({
+        isPublishedPublicly: agencies.isPublishedPublicly,
         publicPhone: agencies.publicPhone,
         publicAddress: agencies.publicAddress,
         publicBio: agencies.publicBio,

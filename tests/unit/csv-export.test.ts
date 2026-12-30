@@ -7,6 +7,8 @@ describe("CRM CSV Export Safety", () => {
     expect(escapeCsvCell("+989110001234")).toBe("'+989110001234");
     expect(escapeCsvCell("-100")).toBe("'-100");
     expect(escapeCsvCell("@SUM(A1:A2)")).toBe("'@SUM(A1:A2)");
+    expect(escapeCsvCell("  =1+1")).toBe("'  =1+1");
+    expect(escapeCsvCell("|calc")).toBe("'|calc");
   });
 
   it("quotes cells containing commas, quotes, or newlines per RFC-4180", () => {

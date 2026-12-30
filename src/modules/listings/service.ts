@@ -186,6 +186,13 @@ export async function updateListing(
       nextPubliclyListed = false;
       nextPublicApprovalStatus = "NONE";
     } else if (params.input.isPubliclyListed === true) {
+      if (nextStatus !== "ACTIVE" || !existing.isActive || existing.archivedAt !== null) {
+        const err = new Error(
+          "تنها فایل‌های با وضعیت «فعال» مجاز به ارسال درخواست نمایش عمومی هستند."
+        ) as Error & { status?: number };
+        err.status = 400;
+        throw err;
+      }
       nextPubliclyListed = true;
       nextPublicApprovalStatus =
         existing.publicApprovalStatus === "APPROVED" ? "APPROVED" : "PENDING_ADMIN";

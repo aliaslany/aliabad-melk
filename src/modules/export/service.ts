@@ -22,7 +22,7 @@ export type ExportFormat = "csv" | "json";
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   let str = String(value);
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^[\s]*[=+\-@|]/.test(str) || /^[\t\r]/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {

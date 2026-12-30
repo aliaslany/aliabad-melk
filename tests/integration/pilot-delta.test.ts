@@ -21,6 +21,7 @@ import {
   getPublishedAgencyBySlugOrRedirect,
   listPublicAgencyListings,
   reviewPublicListingApproval,
+  updateAgencyPublicProfileSchema,
 } from "@/modules/agencies/service";
 import { respondToCaseByAgency } from "@/modules/cases/service";
 import { exportAgencyCrmData } from "@/modules/export/service";
@@ -32,6 +33,7 @@ import {
   markNotificationRead,
 } from "@/modules/notifications/service";
 import { submitPublicRequest } from "@/modules/requests/service";
+import { updateSystemSetting } from "@/modules/settings/service";
 import { MockSmsProvider } from "@/modules/sms/provider";
 
 const APP_URL =
@@ -153,6 +155,22 @@ describe("Pilot Delta — Slug History, Public Listings, Notifications RLS, Appr
         .set({ oldSlug: "tampered" })
         .where(eq(agencySlugHistory.oldSlug, ag1Slug))
     ).rejects.toThrow();
+
+    // Malformed slugs rejected
+    await expect(
+      changeAgencySlug(appDb, { agencyId: ag2Id, newSlug: "---", actorUserId: adminUserId })
+    ).rejects.toThrow();
+    await expect(
+      changeAgencySlug(appDb, { agencyId: ag2Id, newSlug: "-bad-slug", actorUserId: adminUserId })
+    ).rejects.toThrow();
+
+    // Partial lat/lng coordinates rejected
+    expect(
+      updateAgencyPublicProfileSchema.safeParse({ latitude: 36.9, longitude: null }).success
+    ).toBe(false);
+    expect(
+      updateAgencyPublicProfileSchema.safeParse({ latitude: 36.9, longitude: 54.8 }).success
+    ).toBe(true);
   });
 
   it("double-gates public agency listings and enforces strict public field allow-list", async () => {
@@ -205,6 +223,61 @@ describe("Pilot Delta — Slug History, Public Listings, Notifications RLS, Appr
     expect("owner" in pub).toBe(false);
     expect("latitude" in pub).toBe(false);
     expect("longitude" in pub).toBe(false);
+
+    // Non-ACTIVE listing cannot request public approval
+    const negListing = await createListing(appDb, {
+      ctx: { userId: mgr1UserId, agencyId: ag1Id, agencyRole: "AGENCY_MANAGER" },
+      agencyId: ag1Id,
+      actorUserId: mgr1UserId,
+      input: {
+        dealTypeId: saleDealId,
+        newProperty: {
+          propertyTypeId: propTypeId,
+          locationId,
+          title: "فایل در حال مذاکره",
+        },
+      },
+    });
+    await expect(
+      updateListing(appDb, {
+        ctx: { userId: mgr1UserId, agencyId: ag1Id, agencyRole: "AGENCY_MANAGER" },
+        agencyId: ag1Id,
+        actorUserId: mgr1UserId,
+        listingId: negListing.id,
+        input: { status: "NEGOTIATING", isPubliclyListed: true },
+      })
+    ).rejects.toThrow("فعال");
+
+    // Stale approval race: withdrawn listing cannot be approved by Central Admin
+    await updateListing(appDb, {
+      ctx: { userId: mgr1UserId, agencyId: ag1Id, agencyRole: "AGENCY_MANAGER" },
+      agencyId: ag1Id,
+      actorUserId: mgr1UserId,
+      listingId: negListing.id,
+      input: { status: "ACTIVE", isPubliclyListed: true },
+    });
+    await updateListing(appDb, {
+      ctx: { userId: mgr1UserId, agencyId: ag1Id, agencyRole: "AGENCY_MANAGER" },
+      agencyId: ag1Id,
+      actorUserId: mgr1UserId,
+      listingId: negListing.id,
+      input: { isPubliclyListed: false },
+    });
+    await expect(
+      reviewPublicListingApproval(appDb, {
+        listingId: negListing.id,
+        decision: "APPROVE",
+        actorUserId: adminUserId,
+      })
+    ).rejects.toThrow("تغییر کرده است");
+
+    // Reminder >= expiry validation on system settings
+    await expect(
+      updateSystemSetting(appDb, {
+        input: { key: "approved_duration_reminder_hours", value: 72 },
+        actorUserId: adminUserId,
+      })
+    ).rejects.toThrow("کمتر");
   });
 
   it("isolates in-app notifications per user under FORCE ROW LEVEL SECURITY", async () => {

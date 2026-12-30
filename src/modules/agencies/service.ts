@@ -247,6 +247,25 @@ export async function listPublicAgencyListings(
   });
 }
 
+const SLUG_FORMAT_RE = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+
+function validateNormalizedSlug(rawSlug: string): string {
+  const slug = rawSlug.trim().toLowerCase();
+  if (!SLUG_FORMAT_RE.test(slug)) {
+    const err = new Error(
+      "شناسه لینک معتبر نیست (۳ تا ۶۴ کاراکتر انگلیسی یا عدد، با شروع و پایان غیر از خط تیره)."
+    ) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  return slug;
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; cause?: { code?: string } } | null;
+  return e?.code === "23505" || e?.cause?.code === "23505";
+}
+
 export async function applyForAgency(
   db: AppDatabase,
   params: {
@@ -255,12 +274,7 @@ export async function applyForAgency(
     ipAddress?: string | null;
   }
 ) {
-  const slug = sanitizeSlug(params.input.slug);
-  if (slug.length < 3) {
-    const err = new Error("شناسه لینک اختصاصی دفتر معتبر نیست (فقط حروف انگلیسی، عدد و خط تیره).") as Error & { status?: number };
-    err.status = 400;
-    throw err;
-  }
+  const slug = validateNormalizedSlug(params.input.slug);
 
   const [existing] = await db
     .select({ id: agencies.id })
@@ -484,17 +498,27 @@ export async function reviewAgencyVerification(
   return updated!;
 }
 
-export const updateAgencyPublicProfileSchema = z.object({
-  publicPhone: z.string().trim().max(32).optional().nullable(),
-  publicAddress: z.string().trim().max(300).optional().nullable(),
-  publicBio: z.string().trim().max(800).optional().nullable(),
-  publicLogoUrl: safePublicUrlSchema,
-  publicBannerUrl: safePublicUrlSchema,
-  workingHoursFa: z.string().trim().max(200).optional().nullable(),
-  latitude: z.number().min(-90).max(90).optional().nullable(),
-  longitude: z.number().min(-180).max(180).optional().nullable(),
-  showConsultantsPublicly: z.boolean().optional(),
-});
+export const updateAgencyPublicProfileSchema = z
+  .object({
+    publicPhone: z.string().trim().max(32).optional().nullable(),
+    publicAddress: z.string().trim().max(300).optional().nullable(),
+    publicBio: z.string().trim().max(800).optional().nullable(),
+    publicLogoUrl: safePublicUrlSchema,
+    publicBannerUrl: safePublicUrlSchema,
+    workingHoursFa: z.string().trim().max(200).optional().nullable(),
+    latitude: z.number().min(-90).max(90).optional().nullable(),
+    longitude: z.number().min(-180).max(180).optional().nullable(),
+    showConsultantsPublicly: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      (v.latitude === undefined && v.longitude === undefined) ||
+      (v.latitude == null) === (v.longitude == null),
+    {
+      message: "عرض و طول جغرافیایی باید هر دو ثبت یا هر دو خالی باشند.",
+      path: ["latitude"],
+    }
+  );
 
 export async function updateAgencyPublicProfile(
   db: AppDatabase,
@@ -563,16 +587,10 @@ export async function changeAgencySlug(
     ipAddress?: string | null;
   }
 ) {
-  const nextSlug = sanitizeSlug(params.newSlug);
-  if (nextSlug.length < 3) {
-    const err = new Error("شناسه جدید معتبر نیست (حداقل ۳ کاراکتر انگلیسی، عدد یا خط تیره).") as Error & {
-      status?: number;
-    };
-    err.status = 400;
-    throw err;
-  }
+  const nextSlug = validateNormalizedSlug(params.newSlug);
 
-  return db.transaction(async (tx) => {
+  try {
+  return await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({ id: agencies.id, slug: agencies.slug, nameFa: agencies.nameFa })
       .from(agencies)
@@ -629,6 +647,16 @@ export async function changeAgencySlug(
 
     return updated!;
   });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      const conflict = new Error(
+        "این شناسه قبلاً استفاده شده و برای حفظ اعتبار کدهای QR قابل بازاستفاده نیست."
+      ) as Error & { status?: number };
+      conflict.status = 409;
+      throw conflict;
+    }
+    throw err;
+  }
 }
 
 export async function listPendingPublicListingsForAdmin(db: AppDatabase) {
@@ -701,8 +729,25 @@ export async function reviewPublicListingApproval(
         publicRejectionReason: params.decision === "REJECT" ? (params.reason ?? null) : null,
         updatedAt: now,
       })
-      .where(eq(listings.id, params.listingId))
+      .where(
+        and(
+          eq(listings.id, params.listingId),
+          eq(listings.isPubliclyListed, true),
+          eq(listings.publicApprovalStatus, "PENDING_ADMIN"),
+          eq(listings.status, "ACTIVE"),
+          eq(listings.isActive, true),
+          isNull(listings.archivedAt)
+        )
+      )
       .returning();
+
+    if (!row) {
+      const err = new Error(
+        "وضعیت این فایل تغییر کرده است (ممکن است توسط دفتر لغو، فروخته یا بایگانی شده باشد)."
+      ) as Error & { status?: number };
+      err.status = 409;
+      throw err;
+    }
 
     await writeAuditLog(tx, {
       actorUserId: params.actorUserId,
@@ -717,7 +762,7 @@ export async function reviewPublicListingApproval(
       ipAddress: params.ipAddress ?? null,
     });
 
-    return row!;
+    return row;
   });
 
   const managers = await db

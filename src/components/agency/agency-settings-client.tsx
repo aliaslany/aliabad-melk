@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Card } from "@/components/ui/card";
 
 type PublicProfile = {
+  isPublishedPublicly?: boolean;
   publicPhone: string | null;
   publicAddress: string | null;
   publicBio: string | null;
@@ -35,6 +36,7 @@ export function AgencySettingsClient({
 }) {
   const fullReferralUrl = `${siteUrl.replace(/\/+$/, "")}/agency/${agencySlug}`;
   const qrBase = `/api/v1/agencies/${encodeURIComponent(agencySlug)}/qr`;
+  const isPublishedPublicly = initialProfile?.isPublishedPublicly ?? false;
   const [copied, setCopied] = useState(false);
 
   // SMS Settings
@@ -104,6 +106,10 @@ export function AgencySettingsClient({
       setProfileErr("مختصات عرض و طول جغرافیایی معتبر نیست.");
       return;
     }
+    if ((latNum === null) !== (lngNum === null)) {
+      setProfileErr("عرض و طول جغرافیایی باید هر دو ثبت یا هر دو خالی باشند.");
+      return;
+    }
     const res = await fetch("/api/v1/agency/profile", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -163,27 +169,37 @@ export function AgencySettingsClient({
               قدیمی به‌صورت دائمی به نشانی جدید منتقل می‌شود.
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
-              <a
-                href={`${qrBase}?format=svg&size=1024&download=1`}
-                className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand-soft"
-              >
-                دانلود QR برداری (SVG — مناسب چاپ)
-              </a>
-              <a
-                href={`${qrBase}?format=png&size=1024&download=1`}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink hover:border-brand"
-              >
-                دانلود QR تصویری (PNG)
-              </a>
+              {isPublishedPublicly ? (
+                <>
+                  <a
+                    href={`${qrBase}?format=svg&size=1024&download=1`}
+                    className="rounded-lg border border-brand px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand-soft"
+                  >
+                    دانلود QR برداری (SVG — مناسب چاپ)
+                  </a>
+                  <a
+                    href={`${qrBase}?format=png&size=1024&download=1`}
+                    className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink hover:border-brand"
+                  >
+                    دانلود QR تصویری (PNG)
+                  </a>
+                </>
+              ) : (
+                <p className="rounded-lg bg-warning-soft/50 px-3 py-1.5 text-xs text-ink-muted">
+                  صفحه عمومی و کد QR پس از انتشار عمومی دفتر توسط هاب مرکزی فعال می‌شود.
+                </p>
+              )}
             </div>
           </div>
-          <div className="flex shrink-0 flex-col items-center rounded-2xl border border-border bg-white p-2.5">
-            <img
-              src={`${qrBase}?format=svg&size=256`}
-              alt={`QR ${agencyNameFa}`}
-              className="h-28 w-28"
-            />
-          </div>
+          {isPublishedPublicly ? (
+            <div className="flex shrink-0 flex-col items-center rounded-2xl border border-border bg-white p-2.5">
+              <img
+                src={`${qrBase}?format=svg&size=256`}
+                alt={`QR ${agencyNameFa}`}
+                className="h-28 w-28"
+              />
+            </div>
+          ) : null}
         </div>
       </Card>
 
