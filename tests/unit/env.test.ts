@@ -21,5 +21,16 @@ describe("Environment validation safety guards", () => {
     });
     expect(env.DEFAULT_TIMEZONE).toBe("Asia/Tehran");
     expect(env.ALLOW_DEV_OTP_PEEK).toBe(false);
+    expect(env.SMS_ALLOW_TEXT_FALLBACK).toBe(false);
+  });
+
+  it("parses opt-in SMS_ALLOW_TEXT_FALLBACK flag", () => {
+    const env = parseEnv({
+      NODE_ENV: "production",
+      SITE_URL: "https://melk.startstar.ir",
+      SMS_PROVIDER: "melipayamak",
+      SMS_ALLOW_TEXT_FALLBACK: "true",
+    });
+    expect(env.SMS_ALLOW_TEXT_FALLBACK).toBe(true);
   });
 });

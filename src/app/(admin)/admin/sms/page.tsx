@@ -24,6 +24,7 @@ export default async function AdminSmsPage() {
         providerName={summary.provider}
         creditBalance={summary.credit.creditBalance}
         fromLineConfigured={summary.fromLineConfigured}
+        textFallbackEnabled={summary.textFallbackEnabled}
       />
     </div>
   );

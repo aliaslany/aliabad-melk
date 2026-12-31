@@ -34,6 +34,10 @@ const envSchema = z.object({
     .url()
     .default("https://rest.payamak-panel.com/api/SendSMS"),
   MELIPAYAMAK_OTP_BODY_ID: optionalNonEmpty,
+  SMS_ALLOW_TEXT_FALLBACK: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
 
   ALLOW_DEV_OTP_PEEK: z
     .enum(["true", "false"])
