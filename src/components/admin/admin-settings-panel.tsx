@@ -55,6 +55,10 @@ export function AdminSettingsPanel({ initialSettings }: { initialSettings: Setti
   const slaHours = getValue<number>("default_response_sla_hours", 24);
   const preSlaWarnHours = getValue<number>("pre_sla_warning_hours_default", 4);
   const preExpiryHours = getValue<number>("pre_handling_expiry_reminder_hours", 24);
+  const approvedRemindHours = getValue<number>("approved_duration_reminder_hours", 24);
+  const approvedExpiryHours = getValue<number>("approved_duration_expiry_hours", 72);
+  const revisionRemindHours = getValue<number>("needs_revision_reminder_hours", 24);
+  const revisionExpiryHours = getValue<number>("needs_revision_expiry_hours", 168);
   const smsMaxAttempts = getValue<number>("sms_retry_max_attempts", 3);
   const durationAnchor = getValue<"OFFICE_ACCEPTED_AT" | "DURATION_SELECTED_AT">(
     "handling_duration_anchor",
@@ -205,7 +209,7 @@ export function AdminSettingsPanel({ initialSettings }: { initialSettings: Setti
             <input
               type="number"
               min={1}
-              max={72}
+              max={168}
               value={preExpiryHours}
               onChange={(e) =>
                 setSettings((prev) =>
@@ -250,6 +254,124 @@ export function AdminSettingsPanel({ initialSettings }: { initialSettings: Setti
               type="button"
               onClick={() => saveSetting("sms_retry_max_attempts", smsMaxAttempts)}
               className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              ذخیره
+            </button>
+          </div>
+        </div>
+        <div className="space-y-1.5 border-t border-border pt-3">
+          <p className="text-xs font-bold text-ink">
+            یادآوری و بایگانی خودکار پرونده «تأییدشده در انتظار انتخاب مدت» (ساعت)
+          </p>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-1.5">
+              یادآوری:
+              <input
+                type="number"
+                min={1}
+                max={168}
+                value={approvedRemindHours}
+                onChange={(e) =>
+                  setSettings((prev) =>
+                    prev.map((r) =>
+                      r.key === "approved_duration_reminder_hours"
+                        ? { ...r, valueJson: Number(e.target.value) }
+                        : r
+                    )
+                  )
+                }
+                className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => saveSetting("approved_duration_reminder_hours", approvedRemindHours)}
+              className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white"
+            >
+              ذخیره
+            </button>
+            <label className="flex items-center gap-1.5">
+              بایگانی:
+              <input
+                type="number"
+                min={2}
+                max={720}
+                value={approvedExpiryHours}
+                onChange={(e) =>
+                  setSettings((prev) =>
+                    prev.map((r) =>
+                      r.key === "approved_duration_expiry_hours"
+                        ? { ...r, valueJson: Number(e.target.value) }
+                        : r
+                    )
+                  )
+                }
+                className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => saveSetting("approved_duration_expiry_hours", approvedExpiryHours)}
+              className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white"
+            >
+              ذخیره
+            </button>
+          </div>
+        </div>
+        <div className="space-y-1.5 border-t border-border pt-3">
+          <p className="text-xs font-bold text-ink">
+            یادآوری و بایگانی خودکار پرونده «نیازمند اصلاح» (ساعت)
+          </p>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-1.5">
+              یادآوری:
+              <input
+                type="number"
+                min={1}
+                max={336}
+                value={revisionRemindHours}
+                onChange={(e) =>
+                  setSettings((prev) =>
+                    prev.map((r) =>
+                      r.key === "needs_revision_reminder_hours"
+                        ? { ...r, valueJson: Number(e.target.value) }
+                        : r
+                    )
+                  )
+                }
+                className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => saveSetting("needs_revision_reminder_hours", revisionRemindHours)}
+              className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white"
+            >
+              ذخیره
+            </button>
+            <label className="flex items-center gap-1.5">
+              بایگانی:
+              <input
+                type="number"
+                min={2}
+                max={1440}
+                value={revisionExpiryHours}
+                onChange={(e) =>
+                  setSettings((prev) =>
+                    prev.map((r) =>
+                      r.key === "needs_revision_expiry_hours"
+                        ? { ...r, valueJson: Number(e.target.value) }
+                        : r
+                    )
+                  )
+                }
+                className="w-20 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-center tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => saveSetting("needs_revision_expiry_hours", revisionExpiryHours)}
+              className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white"
             >
               ذخیره
             </button>

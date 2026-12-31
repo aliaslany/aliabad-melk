@@ -40,6 +40,7 @@ export const updateListingSchema = z.object({
   paymentTerms: z.string().trim().max(400).optional().nullable(),
   description: z.string().trim().max(2000).optional().nullable(),
   internalNotes: z.string().trim().max(1000).optional().nullable(),
+  isPubliclyListed: z.boolean().optional(),
 });
 
 export async function createListing(
@@ -124,6 +125,9 @@ export async function listAgencyListings(
         depositToman: listings.depositToman,
         monthlyRentToman: listings.monthlyRentToman,
         description: listings.description,
+        isPubliclyListed: listings.isPubliclyListed,
+        publicApprovalStatus: listings.publicApprovalStatus,
+        publicRejectionReason: listings.publicRejectionReason,
         isActive: listings.isActive,
         archivedAt: listings.archivedAt,
         createdAt: listings.createdAt,
@@ -171,11 +175,37 @@ export async function updateListing(
       .limit(1);
     if (!existing) return null;
 
-    const isArchiving = params.input.status === "ARCHIVED";
+    const nextStatus = params.input.status ?? existing.status;
+    const isArchiving = nextStatus === "ARCHIVED";
+    const isInactive = isArchiving || ["SOLD", "RENTED", "EXPIRED", "CANCELLED"].includes(nextStatus);
+    let nextPubliclyListed = existing.isPubliclyListed;
+    let nextPublicApprovalStatus = existing.publicApprovalStatus;
+    let nextPublicRejectionReason = existing.publicRejectionReason;
+
+    if (isInactive) {
+      nextPubliclyListed = false;
+      nextPublicApprovalStatus = "NONE";
+    } else if (params.input.isPubliclyListed === true) {
+      if (nextStatus !== "ACTIVE" || !existing.isActive || existing.archivedAt !== null) {
+        const err = new Error(
+          "تنها فایل‌های با وضعیت «فعال» مجاز به ارسال درخواست نمایش عمومی هستند."
+        ) as Error & { status?: number };
+        err.status = 400;
+        throw err;
+      }
+      nextPubliclyListed = true;
+      nextPublicApprovalStatus =
+        existing.publicApprovalStatus === "APPROVED" ? "APPROVED" : "PENDING_ADMIN";
+      nextPublicRejectionReason = null;
+    } else if (params.input.isPubliclyListed === false) {
+      nextPubliclyListed = false;
+      nextPublicApprovalStatus = "NONE";
+    }
+
     const [updated] = await tx
       .update(listings)
       .set({
-        status: params.input.status ?? existing.status,
+        status: nextStatus,
         priceTotalToman:
           params.input.priceTotalToman !== undefined
             ? params.input.priceTotalToman
@@ -200,6 +230,9 @@ export async function updateListing(
           params.input.internalNotes !== undefined
             ? params.input.internalNotes
             : existing.internalNotes,
+        isPubliclyListed: nextPubliclyListed,
+        publicApprovalStatus: nextPublicApprovalStatus,
+        publicRejectionReason: nextPublicRejectionReason,
         isActive: isArchiving ? false : existing.isActive,
         archivedAt: isArchiving ? new Date() : existing.archivedAt,
         updatedAt: new Date(),

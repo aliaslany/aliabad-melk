@@ -3,6 +3,7 @@ import { Building2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { LogoutButton } from "@/components/auth/logout-button";
+import { NotificationBell } from "@/components/layout/notification-bell";
 
 export type PortalNavItem = {
   href: string;
@@ -52,6 +53,7 @@ export function PortalShell({
         <header className="flex h-16 items-center justify-between border-b border-border bg-surface px-4 sm:px-6">
           <h1 className="text-base font-bold text-ink">{portalTitle}</h1>
           <div className="flex items-center gap-3">
+            <NotificationBell />
             <Link
               href="/"
               className="hidden text-xs font-medium text-ink-muted transition hover:text-brand sm:inline"

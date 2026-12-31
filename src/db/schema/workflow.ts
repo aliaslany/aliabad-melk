@@ -212,6 +212,8 @@ export const agencyRequestCases = pgTable(
     rejectionReason: text("rejection_reason"),
     revisionNote: text("revision_note"),
     preSlaWarningSentAt: timestamp("pre_sla_warning_sent_at", { withTimezone: true }),
+    approvalReminderSentAt: timestamp("approval_reminder_sent_at", { withTimezone: true }),
+    revisionReminderSentAt: timestamp("revision_reminder_sent_at", { withTimezone: true }),
 
     // Timer B — Independent Jalali/Asia-Tehran Handling Duration (customer selects post-ACCEPT in Option A)
     selectedDuration: handlingDurationEnum("selected_duration"),

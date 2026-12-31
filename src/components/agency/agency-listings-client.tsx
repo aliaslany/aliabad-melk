@@ -20,6 +20,9 @@ type ListingRow = {
   locationNameFa: string;
   propertyTypeNameFa: string;
   dealTypeNameFa: string;
+  isPubliclyListed?: boolean;
+  publicApprovalStatus?: string;
+  publicRejectionReason?: string | null;
   archivedAt: string | Date | null;
 };
 
@@ -415,6 +418,11 @@ export function AgencyListingsClient({
                 کد: <span className="font-mono">{l.fileCode}</span> · {l.locationNameFa}
                 {l.areaSqm ? ` · ${toPersianDigits(l.areaSqm)} متر` : ""}
               </p>
+              {l.publicApprovalStatus === "REJECTED" && l.publicRejectionReason ? (
+                <p className="mt-1 text-[11px] text-danger">
+                  علت رد نمایش عمومی: {l.publicRejectionReason}
+                </p>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -434,6 +442,47 @@ export function AgencyListingsClient({
                   <option key={k} value={k}>{label}</option>
                 ))}
               </select>
+              {l.status === "ACTIVE" && !l.archivedAt ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setError(null);
+                    setFeedback(null);
+                    const nextPublic = !(l.isPubliclyListed && l.publicApprovalStatus !== "REJECTED");
+                    const res = await fetch(`/api/v1/agency/listings/${l.id}`, {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ isPubliclyListed: nextPublic }),
+                    });
+                    const data = await res.json().catch(() => null);
+                    if (!res.ok || !data?.ok) {
+                      setError(data?.message ?? "تغییر وضعیت نمایش عمومی انجام نشد.");
+                      return;
+                    }
+                    setFeedback(
+                      nextPublic
+                        ? "درخواست نمایش عمومی فایل برای تأیید هاب مرکزی ارسال شد."
+                        : "نمایش عمومی فایل لغو شد."
+                    );
+                    await refresh();
+                  }}
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+                    l.publicApprovalStatus === "APPROVED" && l.isPubliclyListed
+                      ? "border-brand bg-brand-soft text-brand-ink"
+                      : l.publicApprovalStatus === "PENDING_ADMIN"
+                      ? "border-warning/50 bg-warning-soft text-ink"
+                      : "border-border bg-surface text-ink-muted hover:border-brand"
+                  }`}
+                >
+                  {l.publicApprovalStatus === "APPROVED" && l.isPubliclyListed
+                    ? "منتشرشده عمومی (لغو)"
+                    : l.publicApprovalStatus === "PENDING_ADMIN"
+                    ? "در انتظار تأیید هاب (لغو)"
+                    : l.publicApprovalStatus === "REJECTED"
+                    ? "ردشده — ارسال مجدد"
+                    : "درخواست نمایش عمومی"}
+                </button>
+              ) : null}
             </div>
           </Card>
         ))}

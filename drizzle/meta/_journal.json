@@ -15,6 +15,13 @@
       "when": 1797960695227,
       "tag": "0001_regular_post",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798560554717,
+      "tag": "0002_smart_frog_thor",
+      "breakpoints": true
     }
   ]
 }

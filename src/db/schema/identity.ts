@@ -1,5 +1,6 @@
 import {
   boolean,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -134,6 +135,12 @@ export const agencies = pgTable(
     publicPhone: text("public_phone"),
     publicAddress: text("public_address"),
     publicBio: text("public_bio"),
+    publicLogoUrl: text("public_logo_url"),
+    publicBannerUrl: text("public_banner_url"),
+    workingHoursFa: text("working_hours_fa"),
+    latitude: doublePrecision("latitude"),
+    longitude: doublePrecision("longitude"),
+    showConsultantsPublicly: boolean("show_consultants_publicly").notNull().default(false),
     logoStorageKey: text("logo_storage_key"),
     licenseNumberEncrypted: text("license_number_encrypted"),
     verificationDocsJson: jsonb("verification_docs_json").$type<Record<string, unknown>>(),
@@ -175,6 +182,25 @@ export const agencyMembers = pgTable(
     uniqueIndex("uq_agency_members_agency_user").on(t.agencyId, t.userId),
     unique("uq_agency_members_agency_id").on(t.agencyId, t.id),
     index("idx_agency_members_user").on(t.userId, t.isActive),
+  ]
+);
+
+export const agencySlugHistory = pgTable(
+  "agency_slug_history",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    agencyId: uuid("agency_id")
+      .notNull()
+      .references(() => agencies.id, { onDelete: "restrict" }),
+    oldSlug: text("old_slug").notNull(),
+    changedByUserId: uuid("changed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    unique("uq_agency_slug_history_old_slug").on(t.oldSlug),
+    index("idx_agency_slug_history_agency").on(t.agencyId),
   ]
 );
 
