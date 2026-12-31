@@ -82,8 +82,17 @@ export async function sendSystemPatternSms(
     dedupKey?: string;
     provider?: SmsProvider;
     previewText?: string;
+    allowTextFallback?: boolean;
+    fromNumber?: string;
   }
-): Promise<{ ok: boolean; status: string; providerRecId?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status: string;
+  providerRecId?: string;
+  providerStatusCode?: string;
+  error?: string;
+}> {
+  const env = getEnv();
   const provider = params.provider ?? getSmsProvider();
   const [template] = await db
     .select()
@@ -95,8 +104,16 @@ export async function sendSystemPatternSms(
     return { ok: false, status: "TEMPLATE_DISABLED", error: "قالب پیامک غیرفعال است." };
   }
 
-  const bodyId = template?.melipayamakBodyId ?? params.envBodyIdFallback ?? "";
-  if (provider.name === "melipayamak" && !bodyId) {
+  const bodyId = (template?.melipayamakBodyId ?? params.envBodyIdFallback ?? "").trim();
+  const allowTextFallback = params.allowTextFallback ?? env.SMS_ALLOW_TEXT_FALLBACK;
+  const fallbackFrom = (params.fromNumber ?? env.MELIPAYAMAK_FROM_NUMBER ?? "").trim();
+  const canTextFallback =
+    provider.name === "melipayamak" &&
+    !bodyId &&
+    allowTextFallback &&
+    Boolean(fallbackFrom);
+
+  if (provider.name === "melipayamak" && !bodyId && !canTextFallback) {
     return {
       ok: false,
       status: "MISSING_BODY_ID",
@@ -104,12 +121,25 @@ export async function sendSystemPatternSms(
     };
   }
 
+  const basePreview =
+    template?.bodyPreviewFa ||
+    (params.eventCode === "OTP_LOGIN"
+      ? "کد ورود شما به سامانه علی‌آباد ملک: {0}"
+      : "");
   const renderedPreview =
     params.previewText ??
     params.variables.reduce(
       (acc, v, i) => acc.replaceAll(`{${i}}`, v),
-      template?.bodyPreviewFa ?? ""
+      basePreview
     );
+
+  if (canTextFallback && !renderedPreview.trim()) {
+    return {
+      ok: false,
+      status: "MISSING_PREVIEW_TEXT",
+      error: `متن پیش‌فرض برای ارسال پیامک رویداد ${params.eventCode} تنظیم نشده است.`,
+    };
+  }
 
   // Persist initial ledger row using system-job RLS context
   const insertedId = await withDbContext(db, { isSystemJob: true }, async (tx) => {
@@ -121,6 +151,7 @@ export async function sendSystemPatternSms(
         recipientPhone: params.to,
         eventCode: params.eventCode,
         provider: provider.name,
+        senderNumber: canTextFallback ? fallbackFrom : null,
         bodyText:
           params.eventCode === "OTP_LOGIN"
             ? "[OTP CODE REDACTED]"
@@ -140,11 +171,17 @@ export async function sendSystemPatternSms(
   }
 
   try {
-    const result = await provider.sendPattern({
-      to: params.to,
-      bodyId: bodyId || "0",
-      variables: params.variables,
-    });
+    const result = canTextFallback
+      ? await provider.sendText({
+          to: params.to,
+          text: renderedPreview,
+          from: fallbackFrom,
+        })
+      : await provider.sendPattern({
+          to: params.to,
+          bodyId: bodyId || "0",
+          variables: params.variables,
+        });
 
     await withDbContext(db, { isSystemJob: true }, async (tx) => {
       await tx
@@ -163,6 +200,7 @@ export async function sendSystemPatternSms(
       ok: result.ok,
       status: result.ok ? "SENT" : "FAILED",
       providerRecId: result.providerRecId,
+      providerStatusCode: result.providerStatusCode,
       error: result.errorMessage,
     };
   } catch (err) {
@@ -173,7 +211,7 @@ export async function sendSystemPatternSms(
         .set({ status: "FAILED", lastError: message })
         .where(eq(smsMessages.id, insertedId));
     });
-    return { ok: false, status: "FAILED", error: message };
+    return { ok: false, status: "FAILED", providerStatusCode: "EXCEPTION", error: message };
   }
 }
 
@@ -217,6 +255,7 @@ export async function getSmsCreditAndLedgerSummary(db: AppDatabase) {
   return {
     provider: provider.name,
     fromLineConfigured: Boolean(env.MELIPAYAMAK_FROM_NUMBER),
+    textFallbackEnabled: env.SMS_ALLOW_TEXT_FALLBACK,
     credit,
     ledger: summary,
   };

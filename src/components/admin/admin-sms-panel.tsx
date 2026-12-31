@@ -17,11 +17,13 @@ export function AdminSmsPanel({
   providerName,
   creditBalance,
   fromLineConfigured,
+  textFallbackEnabled,
 }: {
   initialTemplates: SmsTemplateRow[];
   providerName: string;
   creditBalance?: number;
   fromLineConfigured: boolean;
+  textFallbackEnabled?: boolean;
 }) {
   const [templates, setTemplates] = useState(initialTemplates);
   const [busyCode, setBusyCode] = useState<string | null>(null);
@@ -65,9 +67,14 @@ export function AdminSmsPanel({
             {creditBalance !== undefined ? creditBalance.toLocaleString("fa-IR") : "نامشخص"}
           </p>
         </div>
-        <Badge variant={fromLineConfigured ? "brand" : "warning"}>
-          {fromLineConfigured ? "خط ارسال گروهی تنظیم شده" : "خط ارسال گروهی هنوز تنظیم نشده"}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={fromLineConfigured ? "brand" : "warning"}>
+            {fromLineConfigured ? "خط ارسال گروهی تنظیم شده" : "خط ارسال گروهی هنوز تنظیم نشده"}
+          </Badge>
+          {textFallbackEnabled ? (
+            <Badge variant="warning">ارسال متنی جایگزین بدون پترن فعال</Badge>
+          ) : null}
+        </div>
       </Card>
 
       {feedback ? (

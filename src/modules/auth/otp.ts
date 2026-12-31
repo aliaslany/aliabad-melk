@@ -20,6 +20,17 @@ export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_PHONE_HOURLY_LIMIT = 5;
 export const OTP_IP_HOURLY_LIMIT = 20;
 
+const SAFE_MELIPAYAMAK_ERROR_CODES = new Set([
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "11",
+  "35",
+]);
+
 function getOtpPepper(): string {
   const env = getEnv();
   return env.OTP_PEPPER ?? "dev-only-otp-pepper-replace-in-prod";
@@ -148,12 +159,23 @@ export async function requestOtpCode(
     ipAddress: params.ipAddress ?? null,
   });
 
-  if (!smsResult.ok && env.SMS_PROVIDER === "melipayamak") {
+  const activeProviderName = params.provider?.name ?? env.SMS_PROVIDER;
+  if (!smsResult.ok && activeProviderName === "melipayamak") {
+    const safeHint =
+      smsResult.error &&
+      ((smsResult.providerStatusCode &&
+        SAFE_MELIPAYAMAK_ERROR_CODES.has(smsResult.providerStatusCode)) ||
+        smsResult.status === "MISSING_BODY_ID" ||
+        smsResult.status === "TEMPLATE_DISABLED")
+        ? smsResult.error
+        : null;
     return {
       ok: false,
       status: 502,
       error: "SMS_DELIVERY_FAILED",
-      message: "ارسال پیامک کد تأیید با خطا مواجه شد. لطفاً دقایقی دیگر تلاش کنید.",
+      message: safeHint
+        ? `ارسال پیامک کد تأیید با خطا مواجه شد: ${safeHint}`
+        : "ارسال پیامک کد تأیید با خطا مواجه شد. لطفاً دقایقی دیگر تلاش کنید.",
     };
   }
 

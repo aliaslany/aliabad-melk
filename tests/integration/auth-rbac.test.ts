@@ -1,8 +1,9 @@
 import { desc, eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDb, type AppDatabase } from "@/db";
-import { otpCodes, sessions, users } from "@/db/schema";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createDb, withDbContext, type AppDatabase } from "@/db";
+import { otpCodes, sessions, smsMessages, users } from "@/db/schema";
+import * as envModule from "@/lib/env";
 import { assertSameOrigin } from "@/modules/auth/http";
 import { requestOtpCode, verifyOtpAndLogin } from "@/modules/auth/otp";
 import {
@@ -15,7 +16,8 @@ import {
 } from "@/modules/auth/session";
 import { toPersianDigits } from "@/lib/persian";
 import { getMockSmsLog, resetMockSmsLog } from "@/modules/sms/factory";
-import { MockSmsProvider } from "@/modules/sms/provider";
+import { MockSmsProvider, type SmsProvider } from "@/modules/sms/provider";
+import { sendSystemPatternSms } from "@/modules/sms/service";
 
 const APP_URL =
   process.env.DATABASE_URL ??
@@ -195,5 +197,134 @@ describe("Phase 1 — Mobile OTP Auth, Sessions, Rate Limiting & RBAC", () => {
       headers: { origin: "https://melk.startstar.ir" },
     });
     expect(() => assertSameOrigin(okReq)).not.toThrow();
+  });
+
+  it("handles Melipayamak missing bodyId fallback, redacts OTP bodyText, and prioritizes bodyId", async () => {
+    const createStubMelipayamak = (): SmsProvider & {
+      sendPattern: ReturnType<typeof vi.fn>;
+      sendText: ReturnType<typeof vi.fn>;
+    } => ({
+      name: "melipayamak",
+      sendPattern: vi.fn().mockResolvedValue({
+        ok: true,
+        providerRecId: "90000001",
+        providerStatusCode: "90000001",
+      }),
+      sendText: vi.fn().mockResolvedValue({
+        ok: true,
+        providerRecId: "90000002",
+        providerStatusCode: "90000002",
+      }),
+      getDelivery: vi.fn(),
+      getCredit: vi.fn(),
+    });
+
+    // 1. Without fallback flag -> MISSING_BODY_ID
+    const stub1 = createStubMelipayamak();
+    const missing = await sendSystemPatternSms(appDb, {
+      eventCode: "OTP_LOGIN",
+      to: uniquePhone(),
+      variables: ["123456"],
+      provider: stub1,
+      allowTextFallback: false,
+      fromNumber: "50004001922354",
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.status).toBe("MISSING_BODY_ID");
+    expect(stub1.sendPattern).not.toHaveBeenCalled();
+    expect(stub1.sendText).not.toHaveBeenCalled();
+
+    // 2. With opt-in fallback flag & sender line -> calls sendText, redacts OTP in sms_messages
+    const phoneFallback = uniquePhone();
+    const stub2 = createStubMelipayamak();
+    const fallbackRes = await sendSystemPatternSms(appDb, {
+      eventCode: "OTP_LOGIN",
+      to: phoneFallback,
+      variables: ["654321"],
+      provider: stub2,
+      allowTextFallback: true,
+      fromNumber: "50004001922354",
+    });
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.status).toBe("SENT");
+    expect(fallbackRes.providerRecId).toBe("90000002");
+    expect(stub2.sendPattern).not.toHaveBeenCalled();
+    expect(stub2.sendText).toHaveBeenCalledWith({
+      to: phoneFallback,
+      text: expect.stringContaining("654321"),
+      from: "50004001922354",
+    });
+
+    const [ledgerRow] = await withDbContext(appDb, { isSystemJob: true }, async (tx) =>
+      tx
+        .select()
+        .from(smsMessages)
+        .where(eq(smsMessages.recipientPhone, phoneFallback))
+        .orderBy(desc(smsMessages.createdAt))
+        .limit(1)
+    );
+    expect(ledgerRow?.bodyText).toBe("[OTP CODE REDACTED]");
+    expect(ledgerRow?.senderNumber).toBe("50004001922354");
+    expect(ledgerRow?.status).toBe("SENT");
+
+    // 3. Once bodyId IS configured -> sendPattern takes priority even with fallback enabled
+    const stub3 = createStubMelipayamak();
+    const patternRes = await sendSystemPatternSms(appDb, {
+      eventCode: "OTP_LOGIN",
+      to: uniquePhone(),
+      variables: ["112233"],
+      envBodyIdFallback: "48222",
+      provider: stub3,
+      allowTextFallback: true,
+      fromNumber: "50004001922354",
+    });
+    expect(patternRes.ok).toBe(true);
+    expect(patternRes.providerRecId).toBe("90000001");
+    expect(stub3.sendPattern).toHaveBeenCalledTimes(1);
+    expect(stub3.sendText).not.toHaveBeenCalled();
+
+    // 4. Full requestOtpCode flow via env fallback succeeds & surfaces carrier blacklist (code 35)
+    const baseEnv = envModule.getEnv();
+    const envSpy = vi.spyOn(envModule, "getEnv").mockReturnValue({
+      ...baseEnv,
+      SMS_PROVIDER: "melipayamak",
+      SMS_ALLOW_TEXT_FALLBACK: true,
+      MELIPAYAMAK_FROM_NUMBER: "50004001922354",
+      MELIPAYAMAK_OTP_BODY_ID: undefined,
+    });
+    try {
+      const okProvider = createStubMelipayamak();
+      const otpOk = await requestOtpCode(appDb, {
+        rawPhone: uniquePhone(),
+        ipAddress: "10.0.0.91",
+        provider: okProvider,
+        now: new Date("2026-12-20T15:00:00Z"),
+      });
+      expect(otpOk.ok).toBe(true);
+      expect(okProvider.sendText).toHaveBeenCalledTimes(1);
+
+      const blacklistProvider: SmsProvider = {
+        ...createStubMelipayamak(),
+        sendText: vi.fn().mockResolvedValue({
+          ok: false,
+          providerStatusCode: "35",
+          errorMessage: "شماره گیرنده در لیست سیاه تبلیغاتی مخابرات قرار دارد",
+        }),
+      };
+      const otpBlocked = await requestOtpCode(appDb, {
+        rawPhone: uniquePhone(),
+        ipAddress: "10.0.0.92",
+        provider: blacklistProvider,
+        now: new Date("2026-12-20T15:05:00Z"),
+      });
+      expect(otpBlocked.ok).toBe(false);
+      if (!otpBlocked.ok) {
+        expect(otpBlocked.status).toBe(502);
+        expect(otpBlocked.error).toBe("SMS_DELIVERY_FAILED");
+        expect(otpBlocked.message).toContain("لیست سیاه");
+      }
+    } finally {
+      envSpy.mockRestore();
+    }
   });
 });
